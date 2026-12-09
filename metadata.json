@@ -1,0 +1,8 @@
+{
+  "name": "WhatsApp Pairing Code Bridge",
+  "description": "Intermediario temporal y privado para vincular dispositivos de WhatsApp mediante Pairing Code con OpenWA sin almacenar datos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

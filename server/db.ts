@@ -1,0 +1,702 @@
+import fs from 'fs';
+import path from 'path';
+import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
+
+export interface BotCommandRecord {
+  id: string;
+  trigger: string;
+  type: 'system' | 'custom';
+  description: string;
+  response: string;
+  matchMode: 'exact' | 'prefix';
+  enabled: boolean;
+  usageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BotLogRecord {
+  id: number;
+  level: 'info' | 'command' | 'warn' | 'error';
+  source: 'whatsapp' | 'panel' | 'system';
+  command: string | null;
+  sender: string | null;
+  summary: string;
+  latencyMs: number | null;
+  createdAt: number;
+}
+
+export interface BotSettings {
+  botName: string;
+  prefix: '!' | '/';
+  replySelf: boolean;
+  autoReconnect: boolean;
+  maxLogs: number;
+  publicTunnelUrl: string;
+}
+
+class LocalSqliteStore {
+  private db: SqlJsDatabase | null = null;
+  private dbPath: string;
+  private initPromise: Promise<void> | null = null;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private isDirty = false;
+  private lastWriteError: string | null = null;
+  private logListeners = new Set<(log: BotLogRecord) => void>();
+
+  constructor() {
+    const configured = process.env.SQLITE_DB_PATH?.trim();
+    this.dbPath = configured
+      ? path.resolve(process.cwd(), configured)
+      : path.resolve(process.cwd(), 'data', 'bot.sqlite');
+  }
+
+  getDbPath(): string {
+    return this.dbPath;
+  }
+
+  getLastWriteError(): string | null {
+    return this.lastWriteError;
+  }
+
+  async init(): Promise<void> {
+    if (this.db) return;
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      const dir = path.dirname(this.dbPath);
+      fs.mkdirSync(dir, { recursive: true });
+
+      const SQL = await initSqlJs({
+        locateFile: (file: string) =>
+          path.resolve(process.cwd(), 'node_modules/sql.js/dist', file),
+      });
+
+      if (fs.existsSync(this.dbPath)) {
+        const buffer = fs.readFileSync(this.dbPath);
+        this.db = new SQL.Database(buffer);
+      } else {
+        this.db = new SQL.Database();
+      }
+
+      this.runMigrations();
+      this.seedDefaults();
+      this.flushNow();
+    })();
+
+    return this.initPromise;
+  }
+
+  private ensureDb(): SqlJsDatabase {
+    if (!this.db) {
+      throw new Error('SQLite store not initialized yet.');
+    }
+    return this.db;
+  }
+
+  private runMigrations(): void {
+    const db = this.ensureDb();
+    db.run(`
+      CREATE TABLE IF NOT EXISTS auth_creds (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS auth_keys (
+        category TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (category, key_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS commands (
+        id TEXT PRIMARY KEY,
+        trigger TEXT NOT NULL UNIQUE,
+        type TEXT NOT NULL DEFAULT 'custom',
+        description TEXT NOT NULL DEFAULT '',
+        response TEXT NOT NULL,
+        match_mode TEXT NOT NULL DEFAULT 'exact',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        level TEXT NOT NULL,
+        source TEXT NOT NULL,
+        command TEXT,
+        sender TEXT,
+        summary TEXT NOT NULL,
+        latency_ms INTEGER,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  }
+
+  private seedDefaults(): void {
+    const db = this.ensureDb();
+    const now = Date.now();
+
+    const defaultSettings: Record<string, string> = {
+      botName: 'WhatsApp Bot Bridge',
+      prefix: process.env.BOT_DEFAULT_PREFIX === '/' ? '/' : '!',
+      replySelf: 'true',
+      autoReconnect: 'true',
+      maxLogs: '300',
+      publicTunnelUrl: '',
+    };
+
+    for (const [key, value] of Object.entries(defaultSettings)) {
+      const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
+      stmt.bind([key]);
+      const exists = stmt.step();
+      stmt.free();
+      if (!exists) {
+        const ins = db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)');
+        ins.run([key, value, now]);
+        ins.free();
+      }
+    }
+
+    const systemCommands: Array<{
+      id: string;
+      trigger: string;
+      description: string;
+      response: string;
+    }> = [
+      {
+        id: 'sys-ping',
+        trigger: 'ping',
+        description: 'Mide la latencia en tiempo real del servidor y el socket de WhatsApp.',
+        response: 'Pong! Latencia actual: {latencia} ms | Hora servidor: {hora}',
+      },
+      {
+        id: 'sys-status',
+        trigger: 'status',
+        description: 'Muestra estado del servidor Android/Node, uso de RAM, SQLite y comandos procesados.',
+        response:
+          'Estado de {bot}\n• Estado: Activo Online\n• Latencia: {latencia} ms\n• Tiempo activo: {uptime}\n• Memoria Node: {ram}\n• Entorno: {entorno}',
+      },
+      {
+        id: 'sys-uptime',
+        trigger: 'uptime',
+        description: 'Muestra cuánto tiempo lleva encendido el bot sin interrupciones.',
+        response: 'Tiempo de actividad continuo: {uptime} (SQLite local activo)',
+      },
+      {
+        id: 'sys-ayuda',
+        trigger: 'ayuda',
+        description: 'Lista automáticamente todos los comandos activos disponibles.',
+        response: 'Comandos disponibles con prefijo "{prefijo}":\n{lista_comandos}',
+      },
+    ];
+
+    for (const cmd of systemCommands) {
+      const stmt = db.prepare('SELECT id FROM commands WHERE id = ? OR trigger = ?');
+      stmt.bind([cmd.id, cmd.trigger]);
+      const exists = stmt.step();
+      stmt.free();
+      if (!exists) {
+        const ins = db.prepare(
+          `INSERT INTO commands (id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at)
+           VALUES (?, ?, 'system', ?, ?, 'exact', 1, 0, ?, ?)`
+        );
+        ins.run([cmd.id, cmd.trigger, cmd.description, cmd.response, now, now]);
+        ins.free();
+      }
+    }
+
+    // Add one starter custom command only if there are zero custom commands yet
+    const customCountStmt = db.prepare("SELECT COUNT(*) as total FROM commands WHERE type = 'custom'");
+    customCountStmt.step();
+    const customCountRow = customCountStmt.getAsObject() as { total?: number };
+    customCountStmt.free();
+
+    if ((customCountRow.total || 0) === 0) {
+      const ins = db.prepare(
+        `INSERT INTO commands (id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at)
+         VALUES (?, ?, 'custom', ?, ?, 'exact', 1, 0, ?, ?)`
+      );
+      ins.run([
+        'custom-hola',
+        'hola',
+        'Saludo de bienvenida personalizado para probar respuestas del bot.',
+        'Hola {nombre}! Soy {bot}, ejecutándome en modo autoalojado. Escribe {prefijo}ayuda para ver los comandos.',
+        now,
+        now,
+      ]);
+      ins.free();
+    }
+  }
+
+  scheduleFlush(): void {
+    this.isDirty = true;
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flushNow();
+    }, 150);
+  }
+
+  flushNow(): void {
+    if (!this.db) return;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    try {
+      const data = this.db.export();
+      const buffer = Buffer.from(data);
+      const tmpPath = `${this.dbPath}.tmp`;
+      fs.writeFileSync(tmpPath, buffer);
+      fs.renameSync(tmpPath, this.dbPath);
+      this.isDirty = false;
+      this.lastWriteError = null;
+    } catch (err: any) {
+      this.lastWriteError = err?.message || 'Error escribiendo archivo SQLite';
+      console.error('[SQLite] Flush error:', err);
+    }
+  }
+
+  getDatabaseDiagnostics(): {
+    dbPath: string;
+    exists: boolean;
+    sizeBytes: number;
+    writable: boolean;
+    lastWriteError: string | null;
+    authRegistered: boolean;
+    commandsCount: number;
+    logsCount: number;
+  } {
+    const db = this.ensureDb();
+    let sizeBytes = 0;
+    const exists = fs.existsSync(this.dbPath);
+    if (exists) {
+      try {
+        sizeBytes = fs.statSync(this.dbPath).size;
+      } catch {
+        sizeBytes = 0;
+      }
+    }
+
+    let writable = false;
+    try {
+      fs.accessSync(path.dirname(this.dbPath), fs.constants.W_OK);
+      writable = true;
+    } catch {
+      writable = false;
+    }
+
+    const credsStmt = db.prepare("SELECT data FROM auth_creds WHERE id = 'default'");
+    let authRegistered = false;
+    if (credsStmt.step()) {
+      const row = credsStmt.getAsObject() as { data?: string };
+      if (row.data) {
+        try {
+          const parsed = JSON.parse(row.data);
+          authRegistered = Boolean(parsed?.registered);
+        } catch {
+          authRegistered = false;
+        }
+      }
+    }
+    credsStmt.free();
+
+    const cmdStmt = db.prepare('SELECT COUNT(*) as total FROM commands');
+    cmdStmt.step();
+    const commandsCount = Number((cmdStmt.getAsObject() as { total?: number }).total || 0);
+    cmdStmt.free();
+
+    const logStmt = db.prepare('SELECT COUNT(*) as total FROM logs');
+    logStmt.step();
+    const logsCount = Number((logStmt.getAsObject() as { total?: number }).total || 0);
+    logStmt.free();
+
+    return {
+      dbPath: this.dbPath,
+      exists,
+      sizeBytes,
+      writable,
+      lastWriteError: this.lastWriteError,
+      authRegistered,
+      commandsCount,
+      logsCount,
+    };
+  }
+
+  // --- Auth Credentials & Keys ---
+
+  getAuthCredsRaw(): string | null {
+    const db = this.ensureDb();
+    const stmt = db.prepare("SELECT data FROM auth_creds WHERE id = 'default'");
+    let result: string | null = null;
+    if (stmt.step()) {
+      const row = stmt.getAsObject() as { data?: string };
+      result = row.data || null;
+    }
+    stmt.free();
+    return result;
+  }
+
+  setAuthCredsRaw(serialized: string): void {
+    const db = this.ensureDb();
+    const stmt = db.prepare(
+      `INSERT INTO auth_creds (id, data, updated_at) VALUES ('default', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+    );
+    stmt.run([serialized, Date.now()]);
+    stmt.free();
+    this.flushNow();
+  }
+
+  getAuthKeyRaw(category: string, keyId: string): string | null {
+    const db = this.ensureDb();
+    const stmt = db.prepare('SELECT data FROM auth_keys WHERE category = ? AND key_id = ?');
+    stmt.bind([category, keyId]);
+    let result: string | null = null;
+    if (stmt.step()) {
+      const row = stmt.getAsObject() as { data?: string };
+      result = row.data || null;
+    }
+    stmt.free();
+    return result;
+  }
+
+  setAuthKeyRaw(category: string, keyId: string, serialized: string): void {
+    const db = this.ensureDb();
+    const stmt = db.prepare(
+      `INSERT INTO auth_keys (category, key_id, data, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(category, key_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+    );
+    stmt.run([category, keyId, serialized, Date.now()]);
+    stmt.free();
+    this.scheduleFlush();
+  }
+
+  deleteAuthKey(category: string, keyId: string): void {
+    const db = this.ensureDb();
+    const stmt = db.prepare('DELETE FROM auth_keys WHERE category = ? AND key_id = ?');
+    stmt.run([category, keyId]);
+    stmt.free();
+    this.scheduleFlush();
+  }
+
+  clearAllAuth(): void {
+    const db = this.ensureDb();
+    db.run('DELETE FROM auth_creds; DELETE FROM auth_keys;');
+    this.flushNow();
+  }
+
+  // --- Commands CRUD ---
+
+  listCommands(): BotCommandRecord[] {
+    const db = this.ensureDb();
+    const stmt = db.prepare(
+      'SELECT id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at FROM commands ORDER BY type DESC, trigger ASC'
+    );
+    const items: BotCommandRecord[] = [];
+    while (stmt.step()) {
+      const r = stmt.getAsObject() as Record<string, any>;
+      items.push({
+        id: String(r.id),
+        trigger: String(r.trigger),
+        type: r.type === 'system' ? 'system' : 'custom',
+        description: String(r.description || ''),
+        response: String(r.response || ''),
+        matchMode: r.match_mode === 'prefix' ? 'prefix' : 'exact',
+        enabled: Number(r.enabled) === 1,
+        usageCount: Number(r.usage_count || 0),
+        createdAt: Number(r.created_at),
+        updatedAt: Number(r.updated_at),
+      });
+    }
+    stmt.free();
+    return items;
+  }
+
+  getCommandByTrigger(trigger: string): BotCommandRecord | null {
+    const clean = trigger.trim().toLowerCase();
+    const all = this.listCommands();
+    return all.find((c) => c.trigger.toLowerCase() === clean) || null;
+  }
+
+  upsertCommand(input: {
+    id?: string;
+    trigger: string;
+    description?: string;
+    response: string;
+    matchMode?: 'exact' | 'prefix';
+    enabled?: boolean;
+  }): BotCommandRecord {
+    const db = this.ensureDb();
+    const now = Date.now();
+    const normalizedTrigger = input.trigger.trim().replace(/^[!/]+/, '').toLowerCase();
+    if (!normalizedTrigger || normalizedTrigger.length > 32 || /\s/.test(normalizedTrigger)) {
+      throw new Error('El comando debe ser una sola palabra sin espacios (máximo 32 caracteres).');
+    }
+    if (!input.response || !input.response.trim()) {
+      throw new Error('La respuesta del comando no puede estar vacía.');
+    }
+
+    if (input.id) {
+      const checkStmt = db.prepare('SELECT trigger, type, usage_count, created_at FROM commands WHERE id = ?');
+      checkStmt.bind([input.id]);
+      const exists = checkStmt.step();
+      const row = exists ? (checkStmt.getAsObject() as Record<string, any>) : null;
+      checkStmt.free();
+
+      if (exists && row) {
+        const isSystem = row.type === 'system';
+        const effectiveTrigger = isSystem ? String(row.trigger) : normalizedTrigger;
+        const upd = db.prepare(
+          `UPDATE commands SET trigger = ?, description = ?, response = ?, match_mode = ?, enabled = ?, updated_at = ? WHERE id = ?`
+        );
+        upd.run([
+          effectiveTrigger,
+          (input.description || '').trim(),
+          input.response.trim(),
+          input.matchMode === 'prefix' ? 'prefix' : 'exact',
+          input.enabled === false ? 0 : 1,
+          now,
+          input.id,
+        ]);
+        upd.free();
+        this.flushNow();
+        const updated = this.listCommands().find((c) => c.id === input.id);
+        if (updated) return updated;
+      }
+    }
+
+    const existingTrigger = this.getCommandByTrigger(normalizedTrigger);
+    if (existingTrigger) {
+      throw new Error(`Ya existe un comando llamado "${normalizedTrigger}".`);
+    }
+
+    const newId = input.id || `cmd-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const ins = db.prepare(
+      `INSERT INTO commands (id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at)
+       VALUES (?, ?, 'custom', ?, ?, ?, ?, 0, ?, ?)`
+    );
+    ins.run([
+      newId,
+      normalizedTrigger,
+      (input.description || '').trim(),
+      input.response.trim(),
+      input.matchMode === 'prefix' ? 'prefix' : 'exact',
+      input.enabled === false ? 0 : 1,
+      now,
+      now,
+    ]);
+    ins.free();
+    this.flushNow();
+
+    const created = this.listCommands().find((c) => c.id === newId);
+    if (!created) throw new Error('No se pudo guardar el comando en SQLite.');
+    return created;
+  }
+
+  toggleCommand(id: string, enabled: boolean): BotCommandRecord | null {
+    const db = this.ensureDb();
+    const stmt = db.prepare('UPDATE commands SET enabled = ?, updated_at = ? WHERE id = ?');
+    stmt.run([enabled ? 1 : 0, Date.now(), id]);
+    stmt.free();
+    this.flushNow();
+    return this.listCommands().find((c) => c.id === id) || null;
+  }
+
+  incrementCommandUsage(id: string): void {
+    const db = this.ensureDb();
+    const stmt = db.prepare('UPDATE commands SET usage_count = usage_count + 1, updated_at = ? WHERE id = ?');
+    stmt.run([Date.now(), id]);
+    stmt.free();
+    this.scheduleFlush();
+  }
+
+  deleteCommand(id: string): boolean {
+    const db = this.ensureDb();
+    const existing = this.listCommands().find((c) => c.id === id);
+    if (!existing) return false;
+    if (existing.type === 'system') {
+      throw new Error('Los comandos del sistema no se pueden eliminar; puedes desactivarlos si no los necesitas.');
+    }
+    const stmt = db.prepare('DELETE FROM commands WHERE id = ?');
+    stmt.run([id]);
+    stmt.free();
+    this.flushNow();
+    return true;
+  }
+
+  // --- Settings ---
+
+  getSettings(): BotSettings {
+    const db = this.ensureDb();
+    const stmt = db.prepare('SELECT key, value FROM settings');
+    const map: Record<string, string> = {};
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as { key: string; value: string };
+      map[row.key] = row.value;
+    }
+    stmt.free();
+
+    return {
+      botName: map.botName || 'WhatsApp Bot Bridge',
+      prefix: map.prefix === '/' ? '/' : '!',
+      replySelf: map.replySelf !== 'false',
+      autoReconnect: map.autoReconnect !== 'false',
+      maxLogs: Math.max(50, Math.min(2000, Number(map.maxLogs) || 300)),
+      publicTunnelUrl: map.publicTunnelUrl || '',
+    };
+  }
+
+  updateSettings(partial: Partial<BotSettings>): BotSettings {
+    const db = this.ensureDb();
+    const now = Date.now();
+    const entries: Array<[string, string]> = [];
+
+    if (typeof partial.botName === 'string' && partial.botName.trim()) {
+      entries.push(['botName', partial.botName.trim().slice(0, 60)]);
+    }
+    if (partial.prefix === '!' || partial.prefix === '/') {
+      entries.push(['prefix', partial.prefix]);
+    }
+    if (typeof partial.replySelf === 'boolean') {
+      entries.push(['replySelf', String(partial.replySelf)]);
+    }
+    if (typeof partial.autoReconnect === 'boolean') {
+      entries.push(['autoReconnect', String(partial.autoReconnect)]);
+    }
+    if (typeof partial.maxLogs === 'number' && !Number.isNaN(partial.maxLogs)) {
+      entries.push(['maxLogs', String(Math.max(50, Math.min(2000, Math.floor(partial.maxLogs))))]);
+    }
+    if (typeof partial.publicTunnelUrl === 'string') {
+      entries.push(['publicTunnelUrl', partial.publicTunnelUrl.trim().slice(0, 200)]);
+    }
+
+    for (const [key, value] of entries) {
+      const stmt = db.prepare(
+        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      );
+      stmt.run([key, value, now]);
+      stmt.free();
+    }
+
+    this.flushNow();
+    return this.getSettings();
+  }
+
+  // --- Activity Logs ---
+
+  addLog(entry: {
+    level: 'info' | 'command' | 'warn' | 'error';
+    source: 'whatsapp' | 'panel' | 'system';
+    command?: string | null;
+    sender?: string | null;
+    summary: string;
+    latencyMs?: number | null;
+  }): BotLogRecord {
+    const db = this.ensureDb();
+    const now = Date.now();
+
+    const ins = db.prepare(
+      `INSERT INTO logs (level, source, command, sender, summary, latency_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    ins.run([
+      entry.level,
+      entry.source,
+      entry.command ?? null,
+      entry.sender ?? null,
+      entry.summary,
+      entry.latencyMs ?? null,
+      now,
+    ]);
+    ins.free();
+
+    const idStmt = db.prepare('SELECT last_insert_rowid() as id');
+    idStmt.step();
+    const insertedId = Number((idStmt.getAsObject() as { id?: number }).id || 0);
+    idStmt.free();
+
+    // Trim logs beyond maxLogs retention
+    const settings = this.getSettings();
+    const trimStmt = db.prepare(
+      `DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT ?)`
+    );
+    trimStmt.run([settings.maxLogs]);
+    trimStmt.free();
+
+    this.scheduleFlush();
+
+    const record: BotLogRecord = {
+      id: insertedId,
+      level: entry.level,
+      source: entry.source,
+      command: entry.command ?? null,
+      sender: entry.sender ?? null,
+      summary: entry.summary,
+      latencyMs: entry.latencyMs ?? null,
+      createdAt: now,
+    };
+
+    this.logListeners.forEach((cb) => {
+      try {
+        cb(record);
+      } catch {
+        // Ignore subscriber error
+      }
+    });
+
+    return record;
+  }
+
+  listLogs(limit: number = 150): BotLogRecord[] {
+    const db = this.ensureDb();
+    const safeLimit = Math.max(1, Math.min(500, limit));
+    const stmt = db.prepare(
+      'SELECT id, level, source, command, sender, summary, latency_ms, created_at FROM logs ORDER BY id DESC LIMIT ?'
+    );
+    stmt.bind([safeLimit]);
+    const rows: BotLogRecord[] = [];
+    while (stmt.step()) {
+      const r = stmt.getAsObject() as Record<string, any>;
+      rows.push({
+        id: Number(r.id),
+        level: (r.level as BotLogRecord['level']) || 'info',
+        source: (r.source as BotLogRecord['source']) || 'system',
+        command: r.command ? String(r.command) : null,
+        sender: r.sender ? String(r.sender) : null,
+        summary: String(r.summary || ''),
+        latencyMs: r.latency_ms !== null && r.latency_ms !== undefined ? Number(r.latency_ms) : null,
+        createdAt: Number(r.created_at),
+      });
+    }
+    stmt.free();
+    return rows;
+  }
+
+  clearLogs(): void {
+    const db = this.ensureDb();
+    db.run('DELETE FROM logs;');
+    this.flushNow();
+  }
+
+  subscribeLogs(listener: (log: BotLogRecord) => void): () => void {
+    this.logListeners.add(listener);
+    return () => {
+      this.logListeners.delete(listener);
+    };
+  }
+}
+
+export const sqliteStore = new LocalSqliteStore();

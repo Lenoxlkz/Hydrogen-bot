@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  /* colour is reserved for verdicts; attention here is not a hue, it is light */
+  --ice: #dceaff;
+  --ok: #2ee6a8;
+  --bad: #ff4d6a;
+  --void: #06090e;
+  --surface: #0b111a;
+  --surface-raised: #111827;
+  --track: rgba(220, 234, 255, 0.16);
+  --track-active: rgba(220, 234, 255, 0.35);
+  --hub-glow: rgba(220, 234, 255, 0.45);
+  --easing-windup: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body {
+  background-color: var(--void);
+  color: #e2e8f0;
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
+}
+
+/* dotted on purpose: a solid ring at this size reads as a loading spinner */
+.orbit_path {
+  stroke-dasharray: 2 8;
+  stroke-width: 1.5;
+  stroke: var(--track);
+  fill: none;
+  transition: stroke 0.5s var(--easing-windup), opacity 0.5s ease;
+}
+
+.orbit_path.active {
+  stroke: var(--track-active);
+  animation: orbit-spin 32s linear infinite;
+  transform-origin: center;
+}
+
+.orbit_path.verdict-ok {
+  stroke: rgba(46, 230, 168, 0.45);
+}
+
+.orbit_path.verdict-bad {
+  stroke: rgba(255, 77, 106, 0.45);
+}
+
+@keyframes orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The track, and the point the four collapse onto */
+.orbit {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.orbit_ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.orbit_hub {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background-color: var(--ice);
+  box-shadow: 0 0 18px var(--hub-glow), 0 0 36px var(--hub-glow);
+  pointer-events: none;
+  z-index: 10;
+  transition: background-color 0.4s ease, box-shadow 0.4s ease, transform 0.4s ease;
+}
+
+.orbit_hub.verdict-ok {
+  background-color: var(--ok);
+  box-shadow: 0 0 24px rgba(46, 230, 168, 0.8), 0 0 48px rgba(46, 230, 168, 0.4);
+}
+
+.orbit_hub.verdict-bad {
+  background-color: var(--bad);
+  box-shadow: 0 0 24px rgba(255, 77, 106, 0.8), 0 0 48px rgba(255, 77, 106, 0.4);
+}
+
+/* Slot elements */
+.slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.slot input {
+  font-family: var(--font-mono);
+}
+
+.slot_char {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 48px;
+  background-color: rgba(11, 17, 26, 0.95);
+  border: 1px solid rgba(220, 234, 255, 0.15);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--ice);
+  text-shadow: 0 0 12px rgba(220, 234, 255, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease, transform 0.3s ease, color 0.3s ease;
+}
+
+@media (min-width: 640px) {
+  .slot_char {
+    width: 44px;
+    height: 56px;
+    font-size: 1.55rem;
+  }
+}
+
+.slot_char.verdict-ok {
+  color: var(--ok);
+  border-color: rgba(46, 230, 168, 0.45);
+  text-shadow: 0 0 16px rgba(46, 230, 168, 0.6);
+}
+
+.slot_char.verdict-bad {
+  color: var(--bad);
+  border-color: rgba(255, 77, 106, 0.45);
+  text-shadow: 0 0 16px rgba(255, 77, 106, 0.6);
+}
