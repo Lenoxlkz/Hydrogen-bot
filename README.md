@@ -202,6 +202,7 @@ pm2 restart whatsapp-bot
 
 ### 3. Solución de problemas comunes
 
+- **Error `ERESOLVE` o fallo al instalar dependencias (`npm install`)**: asegúrate de tener actualizado el repo (se corrigió el conflicto de `esbuild` con `vite 8`) y de tener instalado `git` y Node.js >= 20 (`pkg install -y git nodejs-lts` en Termux), ya que `@whiskeysockets/baileys@6.7.16` descarga `libsignal-node` vía GitHub y Vite 8 requiere Node 20+. Si una app móvil antigua usa Node 18 o lanza advertencias de *peer dependencies*, usa Termux con `nodejs-lts` o ejecuta `npm install --legacy-peer-deps`.
 - **`npm error Missing script: "build"`**: estás un nivel arriba de la carpeta del proyecto (por ejemplo ejecutando `npm` fuera de `<CARPETA_REPO>`). Ejecuta `ls -la` y entra con `cd` a la carpeta que contiene el `package.json` real.
 - **`HTTP 404` en local o túnel**: asegúrate de que el proceso de Node esté escuchando en el puerto `3000` (`pm2 status` o `curl http://127.0.0.1:3000/api/health`) y de haber ejecutado `npm run build` antes de `npm run start:termux`.
 - **Error de sesión / dispositivo bloqueado**: en la pestaña **Vincular**, usa **Desvincular y borrar auth** para limpiar las llaves viejas en SQLite y vuelve a solicitar un nuevo Pairing Code.
