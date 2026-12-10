@@ -83,8 +83,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const caddySnippet = `:8080 {\n  reverse_proxy 127.0.0.1:3000 {\n    flush_interval -1\n  }\n}`;
-  const runSnippet = `git clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install\nnpm run build\nnpm run start:android`;
+  const termuxSnippet = `pkg update && pkg upgrade -y\npkg install -y git nodejs-lts cloudflared termux-api\ngit clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install && npm run build\nnpm run start:termux`;
+  const tunnelSnippet = `# Segundo plano 24/7 con PM2 + Wake Lock\ntermux-wake-lock\nnpm install -g pm2\npm2 start dist-server/server.js --name whatsapp-bot\n# Exponer HTTP a HTTPS con Cloudflare\ncloudflared tunnel --url http://127.0.0.1:3000`;
 
   const diag = botStatus?.diagnostics;
   const runtime = botStatus?.runtime;
@@ -304,49 +304,49 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
-      {/* Android Embedded Server + Caddy + Tunnel + GitHub Deployment Guide */}
+      {/* Android Termux + Caddy + Tunnel + GitHub Deployment Guide */}
       <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-white">
           <Server className="w-4 h-4 text-[#2ee6a8]" />
-          <span>Guía de autoalojamiento en Android (Node 18 + Caddy + Cloudflare / ngrok)</span>
+          <span>Guía de autoalojamiento en Android (Termux + PM2 + Cloudflare Tunnel)</span>
         </div>
 
         <p className="text-xs text-slate-300 leading-relaxed">
-          En Node 18 ejecuta <code className="font-mono text-[#2ee6a8]">npm run build</code> y luego <code className="font-mono text-[#2ee6a8]">npm run start:android</code> para servir el frontend compilado en el puerto 3000. Apunta tu túnel de Cloudflare o ngrok directamente a <code className="font-mono text-[#dceaff]">http://127.0.0.1:3000</code> (los subdominios <code className="font-mono text-slate-400">*.trycloudflare.com</code> se generan al iniciar el túnel y dejan de existir al cerrarlo).
+          Con <strong className="text-white">Termux</strong> puedes ejecutar Node.js LTS nativo, servir el frontend y API en el puerto <code className="font-mono text-[#2ee6a8]">3000</code>, mantenerlo vivo con <code className="font-mono text-[#dceaff]">pm2</code> + <code className="font-mono text-[#dceaff]">termux-wake-lock</code> y exponerlo por HTTPS con <code className="font-mono text-[#dceaff]">cloudflared</code> sin root. Consulta el <code className="font-mono text-white">README.md</code> para la guía completa de mantenimiento.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-2xl bg-slate-950/85 border border-slate-800 p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">1. Compilar e iniciar en Node 18</span>
+              <span className="font-semibold text-white">1. Instalar y compilar en Termux</span>
               <button
                 type="button"
-                onClick={() => copySnippet('run', runSnippet)}
+                onClick={() => copySnippet('termux', termuxSnippet)}
                 className="text-[11px] font-mono text-[#dceaff] hover:text-white flex items-center gap-1 cursor-pointer"
               >
-                {copiedKey === 'run' ? <Check className="w-3 h-3 text-[#2ee6a8]" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedKey === 'run' ? 'Copiado' : 'Copiar'}</span>
+                {copiedKey === 'termux' ? <Check className="w-3 h-3 text-[#2ee6a8]" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedKey === 'termux' ? 'Copiado' : 'Copiar'}</span>
               </button>
             </div>
             <pre className="text-[11px] font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              {runSnippet}
+              {termuxSnippet}
             </pre>
           </div>
 
           <div className="rounded-2xl bg-slate-950/85 border border-slate-800 p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">2. Proxy Caddy local (SSE sin buffer)</span>
+              <span className="font-semibold text-white">2. Mantener vivo 24/7 + HTTPS</span>
               <button
                 type="button"
-                onClick={() => copySnippet('caddy', caddySnippet)}
+                onClick={() => copySnippet('tunnel', tunnelSnippet)}
                 className="text-[11px] font-mono text-[#dceaff] hover:text-white flex items-center gap-1 cursor-pointer"
               >
-                {copiedKey === 'caddy' ? <Check className="w-3 h-3 text-[#2ee6a8]" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedKey === 'caddy' ? 'Copiado' : 'Copiar'}</span>
+                {copiedKey === 'tunnel' ? <Check className="w-3 h-3 text-[#2ee6a8]" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedKey === 'tunnel' ? 'Copiado' : 'Copiar'}</span>
               </button>
             </div>
             <pre className="text-[11px] font-mono text-slate-300 overflow-x-auto leading-relaxed">
-              {caddySnippet}
+              {tunnelSnippet}
             </pre>
           </div>
         </div>

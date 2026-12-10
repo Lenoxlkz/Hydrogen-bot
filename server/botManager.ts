@@ -818,9 +818,29 @@ class BotManager {
       .filter((c) => c.enabled)
       .sort((a, b) => a.trigger.localeCompare(b.trigger));
 
-    const commandListText = enabledCommands
-      .map((c) => `• ${settings.prefix}${c.trigger}${c.description ? ` — ${c.description}` : ''}`)
-      .join('\n');
+    const categoryTitles: Record<string, string> = {
+      perfil: 'Perfil',
+      bot: 'Bot',
+      utilidades: 'Utilidades',
+      moderacion: 'Moderación',
+      general: 'General',
+    };
+    const grouped = new Map<string, BotCommandRecord[]>();
+    for (const c of enabledCommands) {
+      const cat = c.category || 'general';
+      const arr = grouped.get(cat) || [];
+      arr.push(c);
+      grouped.set(cat, arr);
+    }
+    const commandListText = Array.from(grouped.entries())
+      .map(([cat, list]) => {
+        const title = categoryTitles[cat] || cat;
+        const lines = list
+          .map((c) => `  • ${settings.prefix}${c.trigger}${c.description ? ` — ${c.description}` : ''}`)
+          .join('\n');
+        return `[${title}]\n${lines}`;
+      })
+      .join('\n\n');
 
     const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
     const uptimeText = formatUptime((Date.now() - this.startedAt) / 1000);

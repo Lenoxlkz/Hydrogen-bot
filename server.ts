@@ -193,10 +193,11 @@ app.get('/api/commands', async (_req, res) => {
 app.post('/api/commands', async (req, res) => {
   try {
     await botManager.init();
-    const { id, trigger, description, response, matchMode, enabled } = req.body || {};
+    const { id, trigger, category, description, response, matchMode, enabled } = req.body || {};
     const saved = sqliteStore.upsertCommand({
       id: typeof id === 'string' ? id : undefined,
       trigger: String(trigger || ''),
+      category: typeof category === 'string' ? category : 'general',
       description: typeof description === 'string' ? description : '',
       response: String(response || ''),
       matchMode: matchMode === 'prefix' ? 'prefix' : 'exact',

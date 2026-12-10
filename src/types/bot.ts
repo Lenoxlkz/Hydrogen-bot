@@ -42,10 +42,13 @@ export interface BotPublicStatus {
   diagnostics: BotDiagnostics;
 }
 
+export type BotCommandCategory = 'perfil' | 'bot' | 'utilidades' | 'moderacion' | 'general';
+
 export interface BotCommandRecord {
   id: string;
   trigger: string;
   type: 'system' | 'custom';
+  category: BotCommandCategory;
   description: string;
   response: string;
   matchMode: 'exact' | 'prefix';

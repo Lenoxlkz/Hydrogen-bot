@@ -1,0 +1,198 @@
+# WhatsApp Bot Autoalojado (Baileys + SQLite Local + Panel Web)
+
+Ecosistema completo y 100% autoalojado para vincular tu cuenta de WhatsApp mediante **Pairing Code** (código de 8 dígitos sin escanear QR), ejecutar comandos organizados por temas y administrar credenciales, comandos e historial en **SQLite local** sin depender de servidores externos ni acceso root.
+
+---
+
+## Características principales
+
+- **Motor WhatsApp integrado (`@whiskeysockets/baileys`)**: conexión directa por WebSocket con vinculación por código de emparejamiento y verificación IQ real contra los servidores de WhatsApp.
+- **SQLite local puro (`sql.js` WebAssembly)**: guarda llaves de sesión (`auth_creds`, `auth_keys`), comandos personalizados, configuración e historial de actividad en `./data/bot.sqlite` sin requerir compilación nativa (`node-gyp` / C++).
+- **Comandos clasificados por temas**:
+  - `1.1 Perfil`: identidad, bienvenida y datos del usuario (`!perfil`, `!hola`).
+  - `1.2 Bot`: latencia, monitoreo del servidor, tiempo activo y ayuda automática (`!ping`, `!status`, `!uptime`, `!ayuda`).
+  - `1.3 Utilidades`: herramientas y consultas personalizadas.
+  - `1.4 Moderación`: reglas, avisos y comandos de control.
+  - `1.5 General`: comandos varios.
+- **Panel de control en 4 pestañas**:
+  1. **Vincular**: selector obligatorio de país (inicia en *No elegido* con prefijo vacío), formateo internacional y Pairing Code en tiempo real.
+  2. **Comandos**: filtrado por tema, buscador, simulador instantáneo y editor con variables dinámicas (`{nombre}`, `{latencia}`, `{hora}`, `{uptime}`, `{ram}`, `{entorno}`, `{args}`, `{lista_comandos}`).
+  3. **Logs**: flujo en vivo por Server-Sent Events (SSE) almacenado en SQLite.
+  4. **Ajustes**: prefijo global (`!` o `/`), auto-reconexión, diagnóstico de disco/Node y guía rápida.
+
+---
+
+## ¿Se puede autoalojar en Termux (Android)?
+
+**Sí, y es la opción más estable en Android.**  
+Termux te permite instalar **Node.js LTS (>= 20)** nativo (necesario para compilar Vite 8), exponer el servidor HTTP en tu red local o mediante **Cloudflare Tunnel (`cloudflared`)**, y mantener el bot encendido 24/7 en segundo plano con **PM2** y `termux-wake-lock` sin acceso root.
+
+> **Importante:** Instala Termux desde **F-Droid** o el repositorio oficial de **GitHub** (`termux/termux-app`). La versión antigua de Google Play Store ya no recibe actualizaciones de paquetes y fallará al actualizar `pkg`.
+
+---
+
+## Guía de instalación en Termux (paso a paso)
+
+### 1. Preparar Termux e instalar dependencias base
+
+Abre Termux y ejecuta:
+
+```bash
+pkg update && pkg upgrade -y
+pkg install -y git nodejs-lts cloudflared termux-api
+```
+
+Verifica que Node.js sea versión 20 o superior:
+
+```bash
+node -v
+npm -v
+```
+
+### 2. Clonar el repositorio y compilar el proyecto
+
+Asegúrate de entrar **dentro** de la carpeta del proyecto (donde está el archivo `package.json` del bot):
+
+```bash
+git clone <URL_DE_TU_REPOSITORIO_GITHUB>
+cd <NOMBRE_DE_LA_CARPETA>
+ls -la
+```
+
+Verifica que ves `package.json`, `server.ts`, `server/` y `src/`. Luego instala dependencias y compila el frontend + servidor:
+
+```bash
+npm install
+npm run build
+```
+
+> El comando `npm run build` genera el frontend optimizado en `dist/` y el servidor compilado en `dist-server/server.js`.
+
+### 3. Primer arranque (modo directo)
+
+Inicia el servidor en producción:
+
+```bash
+npm run start:termux
+```
+
+Verás en la terminal:
+
+```text
+[SQLite] DB lista en .../data/bot.sqlite
+[Server] Ecosistema WhatsApp Bot activo en http://0.0.0.0:3000 (production)
+```
+
+Ahora abre tu navegador en el teléfono o en cualquier dispositivo conectado a la misma red Wi-Fi:
+
+- En el mismo teléfono: `http://127.0.0.1:3000` o `http://localhost:3000`
+- Desde tu PC en el mismo Wi-Fi: `http://<IP_DE_TU_TELEFONO>:3000` (puedes ver tu IP en Termux ejecutando `ifconfig` o `ip route`).
+
+---
+
+## Uso del panel y vinculación con WhatsApp
+
+1. Entra en la pestaña **Vincular**.
+2. En **País**, selecciona tu país (por defecto aparece *No elegido* y el prefijo vacío por seguridad; también puedes escribir o pegar el número directamente con `+`, por ejemplo `+52...`, `+34...`, `+58...`).
+3. Escribe tu número nacional y pulsa **Siguiente**.
+4. El bot solicitará un **Pairing Code** de 8 caracteres directamente a WhatsApp.
+5. En tu teléfono abre **WhatsApp > Dispositivos vinculados > Vincular un dispositivo > Vincular con número de teléfono** e introduce el código antes de que expire.
+6. Una vez conectado, la sesión queda guardada en `data/bot.sqlite` y podrás probar comandos como `!ping`, `!status`, `!perfil` o `!ayuda` desde WhatsApp o desde el simulador en la pestaña **Comandos**.
+
+---
+
+## Mantener el bot vivo 24/7 y acceso HTTPS público
+
+### A. Evitar que Android suspenda Termux
+
+1. Activa el bloqueo de suspensión en Termux:
+   ```bash
+   termux-wake-lock
+   ```
+2. En **Ajustes de Android > Aplicaciones > Termux > Batería**, selecciona **Sin restricciones** (desactiva la optimización de batería para Termux y Termux:API si la usas).
+
+### B. Ejecutar en segundo plano con PM2
+
+Instala `pm2` una sola vez de forma global:
+
+```bash
+npm install -g pm2
+```
+
+Inicia el bot **desde la carpeta raíz del proyecto** (muy importante para que `./data/bot.sqlite` y `node_modules/sql.js/dist` se resuelvan correctamente):
+
+```bash
+cd ~/<NOMBRE_DE_LA_CARPETA>
+NODE_ENV=production pm2 start dist-server/server.js --name whatsapp-bot --cwd ~/<NOMBRE_DE_LA_CARPETA>
+pm2 save
+```
+
+Comandos útiles de PM2:
+
+```bash
+pm2 status                # Ver estado, RAM y tiempo activo
+pm2 logs whatsapp-bot     # Ver logs en tiempo real de Baileys y Express
+pm2 restart whatsapp-bot  # Reiniciar el bot
+pm2 stop whatsapp-bot     # Detener el bot
+```
+
+### C. Exponer el panel por HTTPS con Cloudflare Tunnel (sin abrir puertos)
+
+En una segunda pestaña de Termux (desliza desde el borde izquierdo > *New session*) o dentro de PM2:
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:3000
+```
+
+Cloudflare mostrará una URL temporal tipo `https://xxxx-xxxx.trycloudflare.com`.
+
+> **Nota importante sobre `trycloudflare.com`:** los subdominios rápidos cambian cada vez que cierras `cloudflared`. Si cierras la terminal o el túnel cae, el subdominio dejará de existir (HTTP 404). Para tener una URL fija permanente, usa un túnel autenticado con dominio propio en Cloudflare Zero Trust (`cloudflared tunnel run <NOMBRE>`).
+
+---
+
+## Variables de entorno opcionales (`.env`)
+
+Puedes copiar `.env.example` a `.env` si deseas personalizar el puerto, la ruta de SQLite o el prefijo inicial:
+
+```bash
+cp .env.example .env
+```
+
+```env
+PORT=3000
+SQLITE_DB_PATH="./data/bot.sqlite"
+BOT_DEFAULT_PREFIX="!"
+```
+
+---
+
+## Mantenimiento, actualizaciones y copias de seguridad
+
+### 1. Respaldar sesión, comandos y logs
+
+Toda la información persistente del bot (auth de WhatsApp, comandos personalizados, ajustes e historial) vive en **un único archivo**: `data/bot.sqlite`.
+
+Para crear una copia de seguridad en cualquier momento:
+
+```bash
+mkdir -p backups
+cp data/bot.sqlite "backups/bot-$(date +%Y%m%d-%H%M).sqlite"
+```
+
+### 2. Actualizar el código desde GitHub sin perder tu sesión
+
+Las carpetas `data/` y archivos `*.sqlite` están protegidos en `.gitignore`, así que actualizar el repositorio no sobrescribe tu base de datos:
+
+```bash
+cd ~/<NOMBRE_DE_LA_CARPETA>
+git pull
+npm install
+npm run build
+pm2 restart whatsapp-bot
+```
+
+### 3. Solución de problemas comunes
+
+- **`npm error Missing script: "build"`**: estás un nivel arriba de la carpeta del proyecto (por ejemplo ejecutando `npm` fuera de `<CARPETA_REPO>`). Ejecuta `ls -la` y entra con `cd` a la carpeta que contiene el `package.json` real.
+- **`HTTP 404` en local o túnel**: asegúrate de que el proceso de Node esté escuchando en el puerto `3000` (`pm2 status` o `curl http://127.0.0.1:3000/api/health`) y de haber ejecutado `npm run build` antes de `npm run start:termux`.
+- **Error de sesión / dispositivo bloqueado**: en la pestaña **Vincular**, usa **Desvincular y borrar auth** para limpiar las llaves viejas en SQLite y vuelve a solicitar un nuevo Pairing Code.

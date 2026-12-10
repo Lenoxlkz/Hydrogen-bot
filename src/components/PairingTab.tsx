@@ -13,6 +13,7 @@ import {
   Power,
   Activity,
   Database,
+  Globe,
 } from 'lucide-react';
 import { COUNTRY_CODES, CountryCode } from '../data/countryCodes';
 import {
@@ -48,9 +49,8 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   onNavigateCommands,
   phoneInputRef,
 }) => {
-  const defaultCountry = COUNTRY_CODES.find((c) => c.name === 'Costa Rica') || COUNTRY_CODES[0];
-  const [selectedCountry, setSelectedCountry] = useState<CountryCode>(defaultCountry);
-  const [customCode, setCustomCode] = useState<string>(defaultCountry.code);
+  const [selectedCountry, setSelectedCountry] = useState<CountryCode | null>(null);
+  const [customCode, setCustomCode] = useState<string>('');
   const [rawPhoneNumber, setRawPhoneNumber] = useState('');
   const [submittedPhone, setSubmittedPhone] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -111,7 +111,11 @@ export const PairingTab: React.FC<PairingTabProps> = ({
     const rawVal = e.target.value;
 
     if (rawVal.includes('+')) {
-      const detected = detectCountryFromPlusInput(rawVal, COUNTRY_CODES, selectedCountry);
+      const detected = detectCountryFromPlusInput(
+        rawVal,
+        COUNTRY_CODES,
+        selectedCountry ?? undefined
+      );
       if (detected) {
         if (detected.country) {
           setSelectedCountry(detected.country);
@@ -140,6 +144,14 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   const handleSelectCountry = (country: CountryCode) => {
     setSelectedCountry(country);
     setCustomCode(country.code);
+    setErrorMessage(null);
+    setIsDropdownOpen(false);
+    setCountrySearch('');
+  };
+
+  const handleClearCountry = () => {
+    setSelectedCountry(null);
+    setCustomCode('');
     setIsDropdownOpen(false);
     setCountrySearch('');
   };
@@ -147,6 +159,11 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   const handleGenerateCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+
+    if (!selectedCountry || !customCode.trim()) {
+      setErrorMessage('Debes elegir un país obligatoriamente antes de continuar.');
+      return;
+    }
 
     const cleanPrefix = customCode.replace(/\D/g, '');
     const cleanNumber = rawPhoneNumber.replace(/\D/g, '');
@@ -555,8 +572,13 @@ export const PairingTab: React.FC<PairingTabProps> = ({
         <form onSubmit={handleGenerateCode} className="space-y-4">
           {/* 1. Country Selector */}
           <div className="relative" ref={dropdownRef}>
-            <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-              País
+            <label className="text-xs font-medium text-slate-300 mb-1.5 flex items-center justify-between">
+              <span>País</span>
+              {!selectedCountry && (
+                <span className="text-[11px] text-amber-400/90 font-normal">
+                  Selección obligatoria
+                </span>
+              )}
             </label>
             <button
               type="button"
@@ -564,8 +586,17 @@ export const PairingTab: React.FC<PairingTabProps> = ({
               className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700/80 hover:border-slate-600 flex items-center justify-between text-sm text-white transition focus:outline-none focus:ring-2 focus:ring-[#2ee6a8]/30 shadow-inner cursor-pointer"
             >
               <div className="flex items-center gap-2.5 truncate">
-                <span className="text-lg">{selectedCountry.flag}</span>
-                <span className="font-medium truncate">{selectedCountry.name}</span>
+                {selectedCountry ? (
+                  <>
+                    <span className="text-lg">{selectedCountry.flag}</span>
+                    <span className="font-medium truncate">{selectedCountry.name}</span>
+                  </>
+                ) : (
+                  <>
+                    <Globe className="w-4 h-4 text-slate-400 shrink-0" />
+                    <span className="font-medium text-slate-400 truncate">No elegido</span>
+                  </>
+                )}
               </div>
               <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
             </button>
@@ -604,6 +635,24 @@ export const PairingTab: React.FC<PairingTabProps> = ({
                 </div>
 
                 <div className="overflow-y-auto flex-1 p-1">
+                  <button
+                    type="button"
+                    onClick={handleClearCountry}
+                    className={`w-full text-left px-3 py-2 text-xs rounded-lg flex items-center justify-between hover:bg-slate-800 transition cursor-pointer mb-1 border-b border-slate-800/70 ${
+                      !selectedCountry
+                        ? 'bg-slate-800 font-semibold text-white'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Globe className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>No elegido</span>
+                    </span>
+                    <span className="font-mono text-slate-500 text-[11px] shrink-0 ml-2">
+                      --
+                    </span>
+                  </button>
+
                   {filteredCountries.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-500">
                       No se encontraron países.
@@ -615,7 +664,7 @@ export const PairingTab: React.FC<PairingTabProps> = ({
                         type="button"
                         onClick={() => handleSelectCountry(c)}
                         className={`w-full text-left px-3 py-2 text-xs rounded-lg flex items-center justify-between hover:bg-slate-800 text-slate-200 transition cursor-pointer ${
-                          selectedCountry.code === c.code && selectedCountry.name === c.name
+                          selectedCountry?.code === c.code && selectedCountry?.name === c.name
                             ? 'bg-slate-800 font-semibold text-white'
                             : ''
                         }`}
@@ -652,7 +701,12 @@ export const PairingTab: React.FC<PairingTabProps> = ({
             </div>
 
             <div className="flex rounded-xl bg-slate-950/80 border border-slate-700/80 focus-within:border-[#2ee6a8] focus-within:ring-2 focus-within:ring-[#2ee6a8]/25 transition overflow-hidden shadow-inner">
-              <div className="px-3.5 py-3 border-r border-slate-800/80 bg-slate-900/60 flex items-center select-none font-mono text-sm text-[#2ee6a8] font-bold">
+              <div
+                className={`px-3.5 py-3 border-r border-slate-800/80 bg-slate-900/60 flex items-center justify-center min-w-[3.25rem] select-none font-mono text-sm font-bold ${
+                  customCode ? 'text-[#2ee6a8]' : 'text-slate-500'
+                }`}
+                aria-label="Prefijo telefónico"
+              >
                 {customCode}
               </div>
 
@@ -662,21 +716,29 @@ export const PairingTab: React.FC<PairingTabProps> = ({
                 inputMode="tel"
                 value={formattedNationalDigits}
                 onChange={handlePhoneChange}
-                placeholder={PHONE_FORMAT_PATTERNS[customCode]?.replace(/#/g, '•') || '6283 3399'}
+                placeholder={
+                  customCode
+                    ? PHONE_FORMAT_PATTERNS[customCode]?.replace(/#/g, '•') || '1234 5678'
+                    : 'Elige un país o escribe +código...'
+                }
                 className="w-full bg-transparent px-3.5 py-3 text-white text-base tracking-wider placeholder-slate-600 focus:outline-none font-mono font-medium"
                 autoFocus
               />
             </div>
 
-            <p className="text-[11px] text-slate-400 font-mono flex items-center justify-between">
-              <span>Espaciado auto: {PHONE_FORMAT_PATTERNS[customCode] || '#### ####'}</span>
+            <p className="text-[11px] text-slate-400 font-mono flex items-center justify-between gap-2">
+              <span>
+                {customCode
+                  ? `Espaciado auto: ${PHONE_FORMAT_PATTERNS[customCode] || '#### ####'}`
+                  : 'Prefijo vacío hasta elegir país'}
+              </span>
               <span className="text-[#2ee6a8]/90">Escribe o pega con + para auto-país</span>
             </p>
           </div>
 
           <button
             type="submit"
-            disabled={loading || !rawPhoneNumber.trim()}
+            disabled={loading || !selectedCountry || !customCode.trim() || !rawPhoneNumber.trim()}
             className="w-full mt-3 py-3.5 px-4 rounded-xl font-semibold text-[#06090e] bg-[#2ee6a8] hover:bg-[#2ee6a8]/90 disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(46,230,168,0.25)] active:scale-[0.99] cursor-pointer"
           >
             {loading ? (

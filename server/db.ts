@@ -2,10 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 
+export type BotCommandCategory = 'perfil' | 'bot' | 'utilidades' | 'moderacion' | 'general';
+
+const VALID_CATEGORIES = new Set<BotCommandCategory>([
+  'perfil',
+  'bot',
+  'utilidades',
+  'moderacion',
+  'general',
+]);
+
+function normalizeCategory(input?: string | null): BotCommandCategory {
+  const clean = String(input || '').trim().toLowerCase() as BotCommandCategory;
+  return VALID_CATEGORIES.has(clean) ? clean : 'general';
+}
+
 export interface BotCommandRecord {
   id: string;
   trigger: string;
   type: 'system' | 'custom';
+  category: BotCommandCategory;
   description: string;
   response: string;
   matchMode: 'exact' | 'prefix';
@@ -115,6 +131,7 @@ class LocalSqliteStore {
         id TEXT PRIMARY KEY,
         trigger TEXT NOT NULL UNIQUE,
         type TEXT NOT NULL DEFAULT 'custom',
+        category TEXT NOT NULL DEFAULT 'general',
         description TEXT NOT NULL DEFAULT '',
         response TEXT NOT NULL,
         match_mode TEXT NOT NULL DEFAULT 'exact',
@@ -141,6 +158,24 @@ class LocalSqliteStore {
         updated_at INTEGER NOT NULL
       );
     `);
+
+    // Migrate existing SQLite databases that predate the category column
+    const colsStmt = db.prepare('PRAGMA table_info(commands)');
+    let hasCategoryCol = false;
+    while (colsStmt.step()) {
+      const col = colsStmt.getAsObject() as { name?: string };
+      if (col.name === 'category') {
+        hasCategoryCol = true;
+        break;
+      }
+    }
+    colsStmt.free();
+
+    if (!hasCategoryCol) {
+      db.run("ALTER TABLE commands ADD COLUMN category TEXT NOT NULL DEFAULT 'general';");
+      db.run("UPDATE commands SET category = 'bot' WHERE id IN ('sys-ping', 'sys-status', 'sys-uptime', 'sys-ayuda');");
+      db.run("UPDATE commands SET category = 'perfil' WHERE id IN ('sys-perfil', 'custom-hola');");
+    }
   }
 
   private seedDefaults(): void {
@@ -171,18 +206,21 @@ class LocalSqliteStore {
     const systemCommands: Array<{
       id: string;
       trigger: string;
+      category: BotCommandCategory;
       description: string;
       response: string;
     }> = [
       {
         id: 'sys-ping',
         trigger: 'ping',
+        category: 'bot',
         description: 'Mide la latencia en tiempo real del servidor y el socket de WhatsApp.',
         response: 'Pong! Latencia actual: {latencia} ms | Hora servidor: {hora}',
       },
       {
         id: 'sys-status',
         trigger: 'status',
+        category: 'bot',
         description: 'Muestra estado del servidor Android/Node, uso de RAM, SQLite y comandos procesados.',
         response:
           'Estado de {bot}\n• Estado: Activo Online\n• Latencia: {latencia} ms\n• Tiempo activo: {uptime}\n• Memoria Node: {ram}\n• Entorno: {entorno}',
@@ -190,14 +228,24 @@ class LocalSqliteStore {
       {
         id: 'sys-uptime',
         trigger: 'uptime',
+        category: 'bot',
         description: 'Muestra cuánto tiempo lleva encendido el bot sin interrupciones.',
         response: 'Tiempo de actividad continuo: {uptime} (SQLite local activo)',
       },
       {
         id: 'sys-ayuda',
         trigger: 'ayuda',
-        description: 'Lista automáticamente todos los comandos activos disponibles.',
+        category: 'bot',
+        description: 'Lista automáticamente todos los comandos activos agrupados por tema.',
         response: 'Comandos disponibles con prefijo "{prefijo}":\n{lista_comandos}',
+      },
+      {
+        id: 'sys-perfil',
+        trigger: 'perfil',
+        category: 'perfil',
+        description: 'Muestra los datos detectados del usuario y contexto del bot.',
+        response:
+          'Perfil de {nombre}\n• Bot conectado: {bot}\n• Prefijo activo: {prefijo}\n• Latencia de respuesta: {latencia} ms\n• Hora servidor: {hora}',
       },
     ];
 
@@ -208,10 +256,10 @@ class LocalSqliteStore {
       stmt.free();
       if (!exists) {
         const ins = db.prepare(
-          `INSERT INTO commands (id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at)
-           VALUES (?, ?, 'system', ?, ?, 'exact', 1, 0, ?, ?)`
+          `INSERT INTO commands (id, trigger, type, category, description, response, match_mode, enabled, usage_count, created_at, updated_at)
+           VALUES (?, ?, 'system', ?, ?, ?, 'exact', 1, 0, ?, ?)`
         );
-        ins.run([cmd.id, cmd.trigger, cmd.description, cmd.response, now, now]);
+        ins.run([cmd.id, cmd.trigger, cmd.category, cmd.description, cmd.response, now, now]);
         ins.free();
       }
     }
@@ -224,8 +272,8 @@ class LocalSqliteStore {
 
     if ((customCountRow.total || 0) === 0) {
       const ins = db.prepare(
-        `INSERT INTO commands (id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at)
-         VALUES (?, ?, 'custom', ?, ?, 'exact', 1, 0, ?, ?)`
+        `INSERT INTO commands (id, trigger, type, category, description, response, match_mode, enabled, usage_count, created_at, updated_at)
+         VALUES (?, ?, 'custom', 'perfil', ?, ?, 'exact', 1, 0, ?, ?)`
       );
       ins.run([
         'custom-hola',
@@ -402,7 +450,7 @@ class LocalSqliteStore {
   listCommands(): BotCommandRecord[] {
     const db = this.ensureDb();
     const stmt = db.prepare(
-      'SELECT id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at FROM commands ORDER BY type DESC, trigger ASC'
+      'SELECT id, trigger, type, category, description, response, match_mode, enabled, usage_count, created_at, updated_at FROM commands ORDER BY category ASC, type DESC, trigger ASC'
     );
     const items: BotCommandRecord[] = [];
     while (stmt.step()) {
@@ -411,6 +459,7 @@ class LocalSqliteStore {
         id: String(r.id),
         trigger: String(r.trigger),
         type: r.type === 'system' ? 'system' : 'custom',
+        category: normalizeCategory(r.category),
         description: String(r.description || ''),
         response: String(r.response || ''),
         matchMode: r.match_mode === 'prefix' ? 'prefix' : 'exact',
@@ -433,6 +482,7 @@ class LocalSqliteStore {
   upsertCommand(input: {
     id?: string;
     trigger: string;
+    category?: BotCommandCategory | string;
     description?: string;
     response: string;
     matchMode?: 'exact' | 'prefix';
@@ -448,6 +498,8 @@ class LocalSqliteStore {
       throw new Error('La respuesta del comando no puede estar vacía.');
     }
 
+    const effectiveCategory = normalizeCategory(input.category);
+
     if (input.id) {
       const checkStmt = db.prepare('SELECT trigger, type, usage_count, created_at FROM commands WHERE id = ?');
       checkStmt.bind([input.id]);
@@ -459,10 +511,11 @@ class LocalSqliteStore {
         const isSystem = row.type === 'system';
         const effectiveTrigger = isSystem ? String(row.trigger) : normalizedTrigger;
         const upd = db.prepare(
-          `UPDATE commands SET trigger = ?, description = ?, response = ?, match_mode = ?, enabled = ?, updated_at = ? WHERE id = ?`
+          `UPDATE commands SET trigger = ?, category = ?, description = ?, response = ?, match_mode = ?, enabled = ?, updated_at = ? WHERE id = ?`
         );
         upd.run([
           effectiveTrigger,
+          effectiveCategory,
           (input.description || '').trim(),
           input.response.trim(),
           input.matchMode === 'prefix' ? 'prefix' : 'exact',
@@ -484,12 +537,13 @@ class LocalSqliteStore {
 
     const newId = input.id || `cmd-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const ins = db.prepare(
-      `INSERT INTO commands (id, trigger, type, description, response, match_mode, enabled, usage_count, created_at, updated_at)
-       VALUES (?, ?, 'custom', ?, ?, ?, ?, 0, ?, ?)`
+      `INSERT INTO commands (id, trigger, type, category, description, response, match_mode, enabled, usage_count, created_at, updated_at)
+       VALUES (?, ?, 'custom', ?, ?, ?, ?, ?, 0, ?, ?)`
     );
     ins.run([
       newId,
       normalizedTrigger,
+      effectiveCategory,
       (input.description || '').trim(),
       input.response.trim(),
       input.matchMode === 'prefix' ? 'prefix' : 'exact',

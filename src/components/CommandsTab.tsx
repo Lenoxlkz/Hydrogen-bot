@@ -7,11 +7,14 @@ import {
   Trash2,
   X,
   Check,
-  Terminal,
   Cpu,
+  User,
+  Wrench,
+  Shield,
+  Layers,
   AlertTriangle,
 } from 'lucide-react';
-import type { BotCommandRecord } from '../types/bot';
+import type { BotCommandCategory, BotCommandRecord } from '../types/bot';
 
 interface CommandsTabProps {
   commands: BotCommandRecord[];
@@ -30,12 +33,59 @@ const TEMPLATE_VARIABLES = [
   { token: '{lista_comandos}', label: 'Lista comandos' },
 ];
 
+interface ThemeMeta {
+  id: BotCommandCategory;
+  code: string;
+  label: string;
+  description: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}
+
+const COMMAND_THEMES: ThemeMeta[] = [
+  {
+    id: 'perfil',
+    code: '1.1',
+    label: 'Perfil',
+    description: 'Identidad, saludos de bienvenida y datos del usuario',
+    Icon: User,
+  },
+  {
+    id: 'bot',
+    code: '1.2',
+    label: 'Bot',
+    description: 'Latencia, monitoreo del servidor, uptime y ayuda',
+    Icon: Cpu,
+  },
+  {
+    id: 'utilidades',
+    code: '1.3',
+    label: 'Utilidades',
+    description: 'Consultas rápidas, menús y herramientas de apoyo',
+    Icon: Wrench,
+  },
+  {
+    id: 'moderacion',
+    code: '1.4',
+    label: 'Moderación',
+    description: 'Reglas, avisos y comandos de control en grupos',
+    Icon: Shield,
+  },
+  {
+    id: 'general',
+    code: '1.5',
+    label: 'General',
+    description: 'Comandos varios sin categoría específica',
+    Icon: Layers,
+  },
+];
+
 export const CommandsTab: React.FC<CommandsTabProps> = ({
   commands,
   prefix,
   onCommandsChange,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTheme, setSelectedTheme] = useState<'all' | BotCommandCategory>('all');
   const [testInput, setTestInput] = useState(`${prefix}ping`);
   const [testLoading, setTestLoading] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -45,9 +95,10 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
     latencyMs: number;
   } | null>(null);
 
-  // Editor modal / drawer state
+  // Editor modal state
   const [editingCommand, setEditingCommand] = useState<Partial<BotCommandRecord> | null>(null);
   const [formTrigger, setFormTrigger] = useState('');
+  const [formCategory, setFormCategory] = useState<BotCommandCategory>('utilidades');
   const [formDescription, setFormDescription] = useState('');
   const [formResponse, setFormResponse] = useState('');
   const [formMatchMode, setFormMatchMode] = useState<'exact' | 'prefix'>('exact');
@@ -57,21 +108,56 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
-      (c) =>
+    return commands.filter((c) => {
+      if (selectedTheme !== 'all' && c.category !== selectedTheme) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         c.trigger.toLowerCase().includes(q) ||
         c.description.toLowerCase().includes(q) ||
-        c.response.toLowerCase().includes(q)
-    );
-  }, [commands, searchQuery]);
+        c.response.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q)
+      );
+    });
+  }, [commands, searchQuery, selectedTheme]);
 
-  const systemCommands = filtered.filter((c) => c.type === 'system');
-  const customCommands = filtered.filter((c) => c.type === 'custom');
+  const themeCounts = useMemo(() => {
+    const counts: Record<BotCommandCategory, number> = {
+      perfil: 0,
+      bot: 0,
+      utilidades: 0,
+      moderacion: 0,
+      general: 0,
+    };
+    for (const cmd of commands) {
+      counts[cmd.category] = (counts[cmd.category] || 0) + 1;
+    }
+    return counts;
+  }, [commands]);
 
-  const openCreateModal = () => {
+  const groupedSections = useMemo(() => {
+    return COMMAND_THEMES.map((theme) => ({
+      theme,
+      items: filtered.filter((c) => c.category === theme.id),
+    })).filter(({ theme, items }) => {
+      if (selectedTheme !== 'all') {
+        return theme.id === selectedTheme;
+      }
+      if (searchQuery.trim()) {
+        return items.length > 0;
+      }
+      // In "all" view, always show Perfil & Bot + any theme that already has commands
+      return theme.id === 'perfil' || theme.id === 'bot' || items.length > 0;
+    });
+  }, [filtered, selectedTheme, searchQuery]);
+
+  const openCreateModal = (defaultCategory?: BotCommandCategory) => {
+    const targetCategory =
+      defaultCategory || (selectedTheme !== 'all' ? selectedTheme : 'utilidades');
     setEditingCommand({});
     setFormTrigger('');
+    setFormCategory(targetCategory);
     setFormDescription('');
     setFormResponse('Hola {nombre}, respuesta desde tu servidor ({latencia} ms).');
     setFormMatchMode('exact');
@@ -81,6 +167,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
   const openEditModal = (cmd: BotCommandRecord) => {
     setEditingCommand(cmd);
     setFormTrigger(cmd.trigger);
+    setFormCategory(cmd.category || 'general');
     setFormDescription(cmd.description);
     setFormResponse(cmd.response);
     setFormMatchMode(cmd.matchMode);
@@ -99,6 +186,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         body: JSON.stringify({
           id: editingCommand?.id,
           trigger: formTrigger,
+          category: formCategory,
           description: formDescription,
           response: formResponse,
           matchMode: formMatchMode,
@@ -167,7 +255,6 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
           output: data.output || '',
           latencyMs: Number(data.latencyMs || 1),
         });
-        // Refresh usage counts
         const listRes = await fetch('/api/commands');
         const listData = await listRes.json();
         if (listData.commands) onCommandsChange(listData.commands);
@@ -192,12 +279,18 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
               {cmd.trigger}
             </code>
             <span className="text-[11px] text-slate-400">
-              {cmd.matchMode === 'prefix' ? 'Coincidencia por prefijo' : 'Palabra exacta'}
+              {cmd.matchMode === 'prefix' ? 'Prefijo inicial' : 'Palabra exacta'}
             </span>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span className="font-mono text-[11px] text-slate-400 tabular-nums">
               {cmd.usageCount} usos
             </span>
+            {cmd.type === 'system' && (
+              <>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-[11px] text-[#dceaff]/80">Integrado</span>
+              </>
+            )}
           </div>
           {cmd.description && (
             <p className="text-xs text-slate-300">{cmd.description}</p>
@@ -286,16 +379,16 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-              Comandos del Bot WhatsApp
+              Comandos por Temas
             </h1>
             <p className="text-xs text-slate-300 mt-0.5">
-              Prefijo activo: <code className="font-mono text-[#2ee6a8] font-bold">{prefix}</code> · Almacenados localmente en SQLite.
+              Prefijo activo: <code className="font-mono text-[#2ee6a8] font-bold">{prefix}</code> · Clasificados por función en SQLite local.
             </p>
           </div>
 
           <button
             type="button"
-            onClick={openCreateModal}
+            onClick={() => openCreateModal()}
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-[#2ee6a8] text-[#06090e] hover:bg-[#2ee6a8]/90 transition shadow-[0_0_16px_rgba(46,230,168,0.2)] cursor-pointer shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -311,7 +404,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filtrar comandos por palabra o respuesta..."
+              placeholder="Filtrar comandos por palabra, tema o respuesta..."
               className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#dceaff]/50"
             />
           </div>
@@ -327,7 +420,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
               type="text"
               value={testInput}
               onChange={(e) => setTestInput(e.target.value)}
-              placeholder={`Probar comando (ej. ${prefix}status)`}
+              placeholder={`Probar comando (ej. ${prefix}ayuda)`}
               className="flex-1 bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#2ee6a8]"
             />
             <button
@@ -339,6 +432,42 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
               <span>{testLoading ? 'Probando...' : 'Probar'}</span>
             </button>
           </form>
+        </div>
+
+        {/* Theme Filter Navigation */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-1 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setSelectedTheme('all')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+              selectedTheme === 'all'
+                ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/35'
+                : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-900/60'
+            }`}
+          >
+            Todos <span className="font-mono text-[11px] opacity-80">({commands.length})</span>
+          </button>
+
+          {COMMAND_THEMES.map((theme) => {
+            const count = themeCounts[theme.id] || 0;
+            const active = selectedTheme === theme.id;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                onClick={() => setSelectedTheme(theme.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition flex items-center gap-1.5 cursor-pointer ${
+                  active
+                    ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/35'
+                    : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-900/60'
+                }`}
+              >
+                <span className="font-mono text-[10px] opacity-75">{theme.code}</span>
+                <span>{theme.label}</span>
+                <span className="font-mono text-[11px] opacity-75">({count})</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Simulator Result Box */}
@@ -359,58 +488,71 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         )}
       </div>
 
-      {/* System Monitoring Commands */}
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
-        <div className="px-5 py-3.5 border-b border-slate-800/90 flex items-center justify-between bg-slate-950/50">
-          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-            <Cpu className="w-4 h-4 text-[#dceaff]" />
-            <span>Comandos de monitoreo y sistema</span>
-          </div>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-            {systemCommands.length} integrados
-          </span>
+      {/* Categorized Theme Sections */}
+      {groupedSections.length === 0 ? (
+        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-8 text-center space-y-2">
+          <p className="text-xs text-slate-300">
+            Ningún comando coincide con el filtro actual.
+          </p>
         </div>
-        <div className="divide-y divide-slate-800/70">
-          {systemCommands.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-400">
-              Ningún comando de sistema coincide con la búsqueda.
-            </div>
-          ) : (
-            systemCommands.map(renderCommandRow)
-          )}
-        </div>
-      </div>
+      ) : (
+        groupedSections.map(({ theme, items }) => {
+          const ThemeIcon = theme.Icon;
+          return (
+            <div
+              key={theme.id}
+              className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
+            >
+              <div className="px-5 py-3.5 border-b border-slate-800/90 flex items-center justify-between gap-3 bg-slate-950/50">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ThemeIcon className="w-4 h-4 text-[#2ee6a8] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <span className="font-mono text-[#dceaff]">{theme.code}</span>
+                      <span>{theme.label}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {theme.description}
+                    </p>
+                  </div>
+                </div>
 
-      {/* Custom User Commands */}
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
-        <div className="px-5 py-3.5 border-b border-slate-800/90 flex items-center justify-between bg-slate-950/50">
-          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-            <Terminal className="w-4 h-4 text-[#2ee6a8]" />
-            <span>Comandos personalizados</span>
-          </div>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-            {customCommands.length} creados
-          </span>
-        </div>
-        <div className="divide-y divide-slate-800/70">
-          {customCommands.length === 0 ? (
-            <div className="p-8 text-center space-y-2">
-              <p className="text-xs text-slate-300">
-                No hay comandos personalizados que mostrar.
-              </p>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="text-xs text-[#2ee6a8] hover:underline cursor-pointer"
-              >
-                Crear mi primer comando personalizado
-              </button>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {items.length} {items.length === 1 ? 'comando' : 'comandos'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openCreateModal(theme.id)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-[#2ee6a8] hover:bg-[#2ee6a8]/10 border border-[#2ee6a8]/25 transition cursor-pointer"
+                  >
+                    + Añadir
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-800/70">
+                {items.length === 0 ? (
+                  <div className="p-6 text-center space-y-2">
+                    <p className="text-xs text-slate-400">
+                      Aún no hay comandos en {theme.code} {theme.label}.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => openCreateModal(theme.id)}
+                      className="text-xs text-[#2ee6a8] hover:underline cursor-pointer"
+                    >
+                      Crear comando en {theme.label}
+                    </button>
+                  </div>
+                ) : (
+                  items.map(renderCommandRow)
+                )}
+              </div>
             </div>
-          ) : (
-            customCommands.map(renderCommandRow)
-          )}
-        </div>
-      </div>
+          );
+        })
+      )}
 
       {/* Create / Edit Modal */}
       {editingCommand !== null && (
@@ -462,17 +604,34 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
 
                 <div>
                   <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                    Modo de coincidencia
+                    Tema / Categoría
                   </label>
                   <select
-                    value={formMatchMode}
-                    onChange={(e) => setFormMatchMode(e.target.value === 'prefix' ? 'prefix' : 'exact')}
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value as BotCommandCategory)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#2ee6a8]"
                   >
-                    <option value="exact">Palabra exacta</option>
-                    <option value="prefix">Por prefijo inicial</option>
+                    {COMMAND_THEMES.map((theme) => (
+                      <option key={theme.id} value={theme.id}>
+                        {theme.code} {theme.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-300 mb-1.5 block">
+                  Modo de coincidencia
+                </label>
+                <select
+                  value={formMatchMode}
+                  onChange={(e) => setFormMatchMode(e.target.value === 'prefix' ? 'prefix' : 'exact')}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#2ee6a8]"
+                >
+                  <option value="exact">Palabra exacta</option>
+                  <option value="prefix">Por prefijo inicial</option>
+                </select>
               </div>
 
               <div>
@@ -505,7 +664,11 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
                     <button
                       key={v.token}
                       type="button"
-                      onClick={() => setFormResponse((prev) => `${prev}${prev.endsWith(' ') || prev === '' ? '' : ' '}${v.token}`)}
+                      onClick={() =>
+                        setFormResponse(
+                          (prev) => `${prev}${prev.endsWith(' ') || prev === '' ? '' : ' '}${v.token}`
+                        )
+                      }
                       className="px-2 py-1 rounded-md text-[10px] font-mono bg-slate-900 border border-slate-800 hover:border-[#2ee6a8]/50 text-[#dceaff] hover:text-[#2ee6a8] transition cursor-pointer"
                       title={`Insertar ${v.token}`}
                     >
