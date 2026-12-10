@@ -83,7 +83,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const termuxSnippet = `pkg update && pkg upgrade -y\npkg install -y git nodejs-lts cloudflared termux-api\ngit clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install && npm run build\nnpm run start:termux`;
+  const termuxSnippet = `pkg update && pkg upgrade -y\npkg install -y git nodejs-lts ffmpeg yt-dlp cloudflared termux-api\ngit clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install && npm run build\nnpm run start:termux`;
   const tunnelSnippet = `# Segundo plano 24/7 con PM2 + Wake Lock\ntermux-wake-lock\nnpm install -g pm2\npm2 start dist-server/server.js --name whatsapp-bot\n# Exponer HTTP a HTTPS con Cloudflare\ncloudflared tunnel --url http://127.0.0.1:3000`;
 
   const diag = botStatus?.diagnostics;

@@ -5,6 +5,13 @@ import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import { sqliteStore, BotCommandRecord, BotLogRecord } from './db.js';
 import { useSQLiteAuthState } from './sqliteAuthState.js';
+import {
+  searchYouTube,
+  resolveYouTubeTarget,
+  downloadYouTubeVideo,
+  downloadYouTubeVoiceNote,
+  getMediaCapabilities,
+} from './youtubeService.js';
 
 // Safe ESM/CJS interop for @whiskeysockets/baileys 6.7.x
 const baileysNS: any =
@@ -821,6 +828,7 @@ class BotManager {
     const categoryTitles: Record<string, string> = {
       perfil: 'Perfil',
       bot: 'Bot',
+      descargas: 'Descargas & YouTube',
       utilidades: 'Utilidades',
       moderacion: 'Moderación',
       general: 'General',
@@ -836,7 +844,10 @@ class BotManager {
       .map(([cat, list]) => {
         const title = categoryTitles[cat] || cat;
         const lines = list
-          .map((c) => `  • ${settings.prefix}${c.trigger}${c.description ? ` — ${c.description}` : ''}`)
+          .map((c) => {
+            const desc = c.description ? c.description.split('{prefijo}').join(settings.prefix) : '';
+            return `  • ${settings.prefix}${c.trigger}${desc ? ` — ${desc}` : ''}`;
+          })
           .join('\n');
         return `[${title}]\n${lines}`;
       })
@@ -870,9 +881,20 @@ class BotManager {
     return output;
   }
 
+  private trackSentMessage(sent: any): void {
+    const id = sent?.key?.id;
+    if (!id) return;
+    this.sentMessageIds.add(id);
+    if (this.sentMessageIds.size > 250) {
+      const firstKey = this.sentMessageIds.values().next().value;
+      if (firstKey) this.sentMessageIds.delete(firstKey);
+    }
+  }
+
   private matchCommand(rawText: string): {
     cmd: BotCommandRecord;
     args: string;
+    invokedTrigger: string;
   } | null {
     const settings = sqliteStore.getSettings();
     const trimmed = rawText.trim();
@@ -887,23 +909,226 @@ class BotManager {
     const rawTrigger = (firstSpace === -1 ? withoutPrefix : withoutPrefix.slice(0, firstSpace)).toLowerCase();
     const args = firstSpace === -1 ? '' : withoutPrefix.slice(firstSpace + 1).trim();
 
-    const commands = sqliteStore.listCommands().filter((c) => c.enabled);
+    const allCommands = sqliteStore.listCommands();
+    const enabledCommands = allCommands.filter((c) => c.enabled);
 
-    // Exact trigger match first
-    const exactMatch = commands.find((c) => c.trigger.toLowerCase() === rawTrigger);
+    // 1. Exact trigger match against enabled commands
+    const exactMatch = enabledCommands.find((c) => c.trigger.toLowerCase() === rawTrigger);
     if (exactMatch) {
-      return { cmd: exactMatch, args };
+      return { cmd: exactMatch, args, invokedTrigger: rawTrigger };
     }
 
-    // Prefix match mode fallback
-    const prefixMatch = commands.find(
-      (c) => c.matchMode === 'prefix' && rawTrigger.startsWith(c.trigger.toLowerCase())
+    // If it matches a disabled system command explicitly, do not fall through to partial prefix matches
+    const disabledSystem = allCommands.find(
+      (c) => c.type === 'system' && !c.enabled && c.trigger.toLowerCase() === rawTrigger
+    );
+    if (disabledSystem) {
+      return null;
+    }
+
+    // 2. Canonical aliases for YouTube media actions
+    const YT_ALIAS_MAP: Record<string, string> = {
+      ytmp4: 'ytv',
+      video: 'ytv',
+      mp4: 'ytv',
+      ytmp3: 'yta',
+      audio: 'yta',
+      voz: 'yta',
+      ptt: 'yta',
+      musica: 'yta',
+      ytsearch: 'yt',
+      buscar: 'yt',
+    };
+    const aliasTarget = YT_ALIAS_MAP[rawTrigger];
+    if (aliasTarget) {
+      const aliasedCmd = enabledCommands.find((c) => c.trigger.toLowerCase() === aliasTarget);
+      if (aliasedCmd) {
+        return { cmd: aliasedCmd, args, invokedTrigger: rawTrigger };
+      }
+      return null;
+    }
+
+    // 3. Prefix match mode fallback for custom prefix commands
+    const systemMediaTriggers = new Set(['yt', 'ytv', 'yta', 'play']);
+    const prefixMatch = enabledCommands.find(
+      (c) =>
+        c.matchMode === 'prefix' &&
+        !systemMediaTriggers.has(c.trigger.toLowerCase()) &&
+        rawTrigger.startsWith(c.trigger.toLowerCase())
     );
     if (prefixMatch) {
-      return { cmd: prefixMatch, args };
+      return { cmd: prefixMatch, args, invokedTrigger: rawTrigger };
     }
 
     return null;
+  }
+
+  private async handleYouTubeWhatsAppCommand(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    matched: { cmd: BotCommandRecord; args: string; invokedTrigger: string },
+    senderName: string,
+    senderRaw: string
+  ): Promise<void> {
+    const settings = sqliteStore.getSettings();
+    const prefix = settings.prefix;
+    const actionKey = matched.cmd.trigger.toLowerCase();
+    const query = matched.args.trim();
+
+    if (!query) {
+      const usage = this.renderCommandResponse(matched.cmd, {
+        senderName,
+        args: '',
+        latencyMs: this.lastLatencyMs ?? 1,
+      });
+      const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    const start = performance.now();
+    await sock
+      .sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } })
+      .catch(() => {});
+
+    try {
+      if (actionKey === 'yt') {
+        await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+        const results = await searchYouTube(query, 5);
+        if (results.length === 0) {
+          const emptyMsg = await sock.sendMessage(
+            remoteJid,
+            { text: `No encontré videos en YouTube para "${query}".` },
+            { quoted: msg }
+          );
+          this.trackSentMessage(emptyMsg);
+        } else {
+          const lines = results.map(
+            (v, idx) =>
+              `${idx + 1}. *${v.title}*\n   Duración: ${v.timestamp} · Canal: ${v.author}\n   ${v.url}`
+          );
+          const reply =
+            `*Resultados de YouTube para:* "${query}"\n\n` +
+            lines.join('\n\n') +
+            `\n\n• Video nativo: ${prefix}ytv <enlace>\n• Nota de voz: ${prefix}yta <enlace>`;
+          const sent = await sock.sendMessage(remoteJid, { text: reply }, { quoted: msg });
+          this.trackSentMessage(sent);
+        }
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        this.lastLatencyMs = elapsedMs;
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'whatsapp',
+          command: `${prefix}${matched.invokedTrigger}`,
+          sender: `${senderName} (+${senderRaw})`,
+          summary: `Búsqueda YouTube "${query}" (${results.length} resultados) en ${elapsedMs} ms`,
+          latencyMs: elapsedMs,
+        });
+        await sock
+          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+          .catch(() => {});
+        return;
+      }
+
+      if (actionKey === 'ytv') {
+        await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+        const media = await downloadYouTubeVideo(query);
+        const caption =
+          `*${media.meta.title}*\n` +
+          `Canal: ${media.meta.author} · Duración: ${media.meta.timestamp}`;
+
+        const videoPayload = {
+          video: media.buffer,
+          mimetype: 'video/mp4',
+          caption,
+          gifPlayback: false,
+          width: media.width,
+          height: media.height,
+          seconds: media.seconds,
+          ...(media.jpegThumbnail
+            ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
+            : {}),
+        } as unknown as Baileys.AnyMessageContent;
+
+        const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
+        this.trackSentMessage(sent);
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
+        this.lastLatencyMs = elapsedMs;
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'whatsapp',
+          command: `${prefix}${matched.invokedTrigger}`,
+          sender: `${senderName} (+${senderRaw})`,
+          summary: `Video nativo enviado: "${media.meta.title}" (${sizeMb} MB, ${media.engine})`,
+          latencyMs: elapsedMs,
+        });
+        await sock
+          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+          .catch(() => {});
+        return;
+      }
+
+      // Voice note audio: 'yta' or 'play'
+      await sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+      const voice = await downloadYouTubeVoiceNote(query);
+
+      const audioPayload = {
+        audio: voice.buffer,
+        ptt: true,
+        mimetype: 'audio/ogg; codecs=opus',
+        seconds: voice.seconds,
+        ...(voice.waveform ? { waveform: voice.waveform } : {}),
+      } as unknown as Baileys.AnyMessageContent;
+
+      const sent = await sock.sendMessage(remoteJid, audioPayload, { quoted: msg });
+      this.trackSentMessage(sent);
+
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const sizeKb = Math.round(voice.buffer.length / 1024);
+      this.lastLatencyMs = elapsedMs;
+      sqliteStore.incrementCommandUsage(matched.cmd.id);
+      sqliteStore.addLog({
+        level: 'command',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Nota de voz enviada: "${voice.meta.title}" (${voice.seconds}s, ${sizeKb} KB, ${voice.engine})`,
+        latencyMs: elapsedMs,
+      });
+      await sock
+        .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+        .catch(() => {});
+    } catch (err: any) {
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const errorText = err?.message || 'No se pudo procesar el contenido de YouTube.';
+      await sock
+        .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
+        .catch(() => {});
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+
+      sqliteStore.addLog({
+        level: 'error',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Error en ${prefix}${matched.invokedTrigger} ("${query}"): ${errorText}`,
+        latencyMs: elapsedMs,
+      });
+    } finally {
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      this.emitStatus();
+    }
   }
 
   private async handleIncomingMessage(sock: WASocket, msg: any): Promise<void> {
@@ -933,9 +1158,19 @@ class BotManager {
     const matched = this.matchCommand(body);
     if (!matched) return;
 
-    const start = performance.now();
     const senderRaw = (msg.key.participant || remoteJid).split('@')[0].split(':')[0];
     const senderName = msg.pushName || `+${senderRaw}`;
+
+    const triggerKey = matched.cmd.trigger.toLowerCase();
+    if (
+      matched.cmd.type === 'system' &&
+      (triggerKey === 'yt' || triggerKey === 'ytv' || triggerKey === 'yta' || triggerKey === 'play')
+    ) {
+      await this.handleYouTubeWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
+      return;
+    }
+
+    const start = performance.now();
     const currentLatency = this.lastLatencyMs ?? Math.max(1, Math.round(performance.now() - start));
 
     const replyText = this.renderCommandResponse(matched.cmd, {
@@ -945,13 +1180,7 @@ class BotManager {
     });
 
     const sent = await sock.sendMessage(remoteJid, { text: replyText }, { quoted: msg });
-    if (sent?.key?.id) {
-      this.sentMessageIds.add(sent.key.id);
-      if (this.sentMessageIds.size > 250) {
-        const firstKey = this.sentMessageIds.values().next().value;
-        if (firstKey) this.sentMessageIds.delete(firstKey);
-      }
-    }
+    this.trackSentMessage(sent);
 
     const elapsedMs = Math.max(1, Math.round(performance.now() - start));
     this.lastLatencyMs = elapsedMs;
@@ -960,9 +1189,9 @@ class BotManager {
     sqliteStore.addLog({
       level: 'command',
       source: 'whatsapp',
-      command: `${settings.prefix}${matched.cmd.trigger}`,
+      command: `${settings.prefix}${matched.invokedTrigger}`,
       sender: `${senderName} (+${senderRaw})`,
-      summary: `Ejecutado "${settings.prefix}${matched.cmd.trigger}" en ${elapsedMs} ms`,
+      summary: `Ejecutado "${settings.prefix}${matched.invokedTrigger}" en ${elapsedMs} ms`,
       latencyMs: elapsedMs,
     });
 
@@ -990,6 +1219,106 @@ class BotManager {
       };
     }
 
+    const triggerKey = matched.cmd.trigger.toLowerCase();
+    if (
+      matched.cmd.type === 'system' &&
+      (triggerKey === 'yt' || triggerKey === 'ytv' || triggerKey === 'yta' || triggerKey === 'play')
+    ) {
+      const query = matched.args.trim();
+      if (!query) {
+        const usage = this.renderCommandResponse(matched.cmd, {
+          senderName: 'Administrador Panel',
+          args: '',
+          latencyMs: 1,
+        });
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: usage,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+
+      try {
+        if (triggerKey === 'yt') {
+          const results = await searchYouTube(query, 5);
+          const output =
+            results.length === 0
+              ? `No se encontraron videos en YouTube para "${query}".`
+              : `Resultados en vivo de YouTube para "${query}":\n\n` +
+                results
+                  .map(
+                    (v, i) =>
+                      `${i + 1}. ${v.title}\n   Duración: ${v.timestamp} · Canal: ${v.author}\n   ${v.url}`
+                  )
+                  .join('\n\n');
+          const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+          sqliteStore.incrementCommandUsage(matched.cmd.id);
+          sqliteStore.addLog({
+            level: 'command',
+            source: 'panel',
+            command: `${settings.prefix}${matched.invokedTrigger}`,
+            sender: 'Simulador Panel',
+            summary: `Prueba búsqueda YouTube "${query}" (${results.length} resultados)`,
+            latencyMs: elapsedMs,
+          });
+          return {
+            matched: true,
+            command: `${settings.prefix}${matched.invokedTrigger}`,
+            output,
+            latencyMs: elapsedMs,
+          };
+        }
+
+        const [target, caps] = await Promise.all([
+          resolveYouTubeTarget(query),
+          getMediaCapabilities(),
+        ]);
+        const modeLabel =
+          triggerKey === 'ytv'
+            ? 'Video nativo WhatsApp (MP4 H.264/AAC, sin documento)'
+            : 'Nota de Voz WhatsApp PTT (OGG Opus + waveform, sin archivo MP3)';
+        const engines = [
+          caps.ffmpeg ? 'ffmpeg OK' : 'ffmpeg faltante',
+          caps.ytDlp ? 'yt-dlp OK' : 'Innertube JS',
+        ].join(' · ');
+
+        const output =
+          `Contenido resuelto para envío en WhatsApp:\n` +
+          `• Título: ${target.title}\n` +
+          `• Canal: ${target.author}\n` +
+          `• Duración: ${target.timestamp}\n` +
+          `• Enlace: ${target.url}\n` +
+          `• Formato WhatsApp: ${modeLabel}\n` +
+          `• Motor servidor: ${engines}`;
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'panel',
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          sender: 'Simulador Panel',
+          summary: `Prueba resolución YouTube "${target.title}"`,
+          latencyMs: elapsedMs,
+        });
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output,
+          latencyMs: elapsedMs,
+        };
+      } catch (err: any) {
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: `Error validando solicitud YouTube: ${err?.message || 'desconocido'}`,
+          latencyMs: elapsedMs,
+        };
+      }
+    }
+
     const liveLatency = this.lastLatencyMs ?? Math.max(1, Math.round(performance.now() - start));
     const output = this.renderCommandResponse(matched.cmd, {
       senderName: 'Administrador Panel',
@@ -1002,15 +1331,15 @@ class BotManager {
     sqliteStore.addLog({
       level: 'command',
       source: 'panel',
-      command: `${settings.prefix}${matched.cmd.trigger}`,
+      command: `${settings.prefix}${matched.invokedTrigger}`,
       sender: 'Simulador Panel',
-      summary: `Prueba ejecutada para "${settings.prefix}${matched.cmd.trigger}"`,
+      summary: `Prueba ejecutada para "${settings.prefix}${matched.invokedTrigger}"`,
       latencyMs: elapsedMs,
     });
 
     return {
       matched: true,
-      command: `${settings.prefix}${matched.cmd.trigger}`,
+      command: `${settings.prefix}${matched.invokedTrigger}`,
       output,
       latencyMs: elapsedMs,
     };

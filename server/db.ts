@@ -2,11 +2,18 @@ import fs from 'fs';
 import path from 'path';
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 
-export type BotCommandCategory = 'perfil' | 'bot' | 'utilidades' | 'moderacion' | 'general';
+export type BotCommandCategory =
+  | 'perfil'
+  | 'bot'
+  | 'descargas'
+  | 'utilidades'
+  | 'moderacion'
+  | 'general';
 
 const VALID_CATEGORIES = new Set<BotCommandCategory>([
   'perfil',
   'bot',
+  'descargas',
   'utilidades',
   'moderacion',
   'general',
@@ -207,6 +214,7 @@ class LocalSqliteStore {
       id: string;
       trigger: string;
       category: BotCommandCategory;
+      matchMode?: 'exact' | 'prefix';
       description: string;
       response: string;
     }> = [
@@ -247,6 +255,38 @@ class LocalSqliteStore {
         response:
           'Perfil de {nombre}\n• Bot conectado: {bot}\n• Prefijo activo: {prefijo}\n• Latencia de respuesta: {latencia} ms\n• Hora servidor: {hora}',
       },
+      {
+        id: 'sys-yt',
+        trigger: 'yt',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Busca videos en YouTube y devuelve enlaces listos. Uso: {prefijo}yt <búsqueda>',
+        response: 'Uso: {prefijo}yt <término de búsqueda en YouTube>',
+      },
+      {
+        id: 'sys-ytv',
+        trigger: 'ytv',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga YouTube y lo envía como video nativo de WhatsApp (alias: video, ytmp4).',
+        response: 'Uso: {prefijo}ytv <enlace de YouTube o nombre del video>',
+      },
+      {
+        id: 'sys-yta',
+        trigger: 'yta',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Extrae audio de YouTube y lo envía como Nota de Voz PTT (alias: audio, voz, ytmp3).',
+        response: 'Uso: {prefijo}yta <enlace de YouTube o canción>',
+      },
+      {
+        id: 'sys-play',
+        trigger: 'play',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Busca música o audio en YouTube por nombre y lo envía como Nota de Voz.',
+        response: 'Uso: {prefijo}play <nombre de la canción o video>',
+      },
     ];
 
     for (const cmd of systemCommands) {
@@ -257,9 +297,18 @@ class LocalSqliteStore {
       if (!exists) {
         const ins = db.prepare(
           `INSERT INTO commands (id, trigger, type, category, description, response, match_mode, enabled, usage_count, created_at, updated_at)
-           VALUES (?, ?, 'system', ?, ?, ?, 'exact', 1, 0, ?, ?)`
+           VALUES (?, ?, 'system', ?, ?, ?, ?, 1, 0, ?, ?)`
         );
-        ins.run([cmd.id, cmd.trigger, cmd.category, cmd.description, cmd.response, now, now]);
+        ins.run([
+          cmd.id,
+          cmd.trigger,
+          cmd.category,
+          cmd.description,
+          cmd.response,
+          cmd.matchMode || 'exact',
+          now,
+          now,
+        ]);
         ins.free();
       }
     }

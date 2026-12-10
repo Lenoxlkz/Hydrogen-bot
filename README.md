@@ -11,9 +11,14 @@ Ecosistema completo y 100% autoalojado para vincular tu cuenta de WhatsApp media
 - **Comandos clasificados por temas**:
   - `1.1 Perfil`: identidad, bienvenida y datos del usuario (`!perfil`, `!hola`).
   - `1.2 Bot`: latencia, monitoreo del servidor, tiempo activo y ayuda automática (`!ping`, `!status`, `!uptime`, `!ayuda`).
-  - `1.3 Utilidades`: herramientas y consultas personalizadas.
-  - `1.4 Moderación`: reglas, avisos y comandos de control.
-  - `1.5 General`: comandos varios.
+  - `1.3 Descargas` *(YouTube real)*:
+    - `!yt <búsqueda>`: busca en YouTube y muestra los 5 mejores resultados con enlaces listos.
+    - `!ytv <url o búsqueda>` *(alias: `!video`, `!ytmp4`)*: descarga y envía **video nativo reproducible de WhatsApp** (MP4 H.264/AAC con miniatura), nunca como documento MP4 suelto.
+    - `!yta <url o búsqueda>` *(alias: `!audio`, `!voz`, `!ytmp3`)*: extrae el audio y lo envía como **Nota de Voz (PTT OGG/Opus con forma de onda)**, nunca como archivo MP3.
+    - `!play <canción o video>`: busca por nombre en YouTube y lo envía directo como Nota de Voz.
+  - `1.4 Utilidades`: herramientas y consultas personalizadas.
+  - `1.5 Moderación`: reglas, avisos y comandos de control.
+  - `1.6 General`: comandos varios.
 - **Panel de control en 4 pestañas**:
   1. **Vincular**: selector obligatorio de país (inicia en *No elegido* con prefijo vacío), formateo internacional y Pairing Code en tiempo real.
   2. **Comandos**: filtrado por tema, buscador, simulador instantáneo y editor con variables dinámicas (`{nombre}`, `{latencia}`, `{hora}`, `{uptime}`, `{ram}`, `{entorno}`, `{args}`, `{lista_comandos}`).
@@ -35,11 +40,11 @@ Termux te permite instalar **Node.js LTS (>= 20)** nativo (necesario para compil
 
 ### 1. Preparar Termux e instalar dependencias base
 
-Abre Termux y ejecuta:
+Abre Termux y ejecuta (`ffmpeg` y `yt-dlp` son clave para convertir video nativo H.264/AAC y notas de voz OGG/Opus en WhatsApp):
 
 ```bash
 pkg update && pkg upgrade -y
-pkg install -y git nodejs-lts cloudflared termux-api
+pkg install -y git nodejs-lts ffmpeg yt-dlp cloudflared termux-api
 ```
 
 Verifica que Node.js sea versión 20 o superior:
@@ -162,6 +167,10 @@ cp .env.example .env
 PORT=3000
 SQLITE_DB_PATH="./data/bot.sqlite"
 BOT_DEFAULT_PREFIX="!"
+YT_MAX_VIDEO_SECONDS=900
+YT_MAX_AUDIO_SECONDS=1500
+YT_MAX_MEDIA_MB=55
+YT_COOKIES_PATH=""
 ```
 
 ---

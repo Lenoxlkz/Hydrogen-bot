@@ -12,6 +12,7 @@ import {
   Wrench,
   Shield,
   Layers,
+  Video,
   AlertTriangle,
 } from 'lucide-react';
 import type { BotCommandCategory, BotCommandRecord } from '../types/bot';
@@ -57,22 +58,29 @@ const COMMAND_THEMES: ThemeMeta[] = [
     Icon: Cpu,
   },
   {
-    id: 'utilidades',
+    id: 'descargas',
     code: '1.3',
+    label: 'Descargas',
+    description: 'YouTube en video nativo WhatsApp y audio como Nota de Voz (PTT)',
+    Icon: Video,
+  },
+  {
+    id: 'utilidades',
+    code: '1.4',
     label: 'Utilidades',
     description: 'Consultas rápidas, menús y herramientas de apoyo',
     Icon: Wrench,
   },
   {
     id: 'moderacion',
-    code: '1.4',
+    code: '1.5',
     label: 'Moderación',
     description: 'Reglas, avisos y comandos de control en grupos',
     Icon: Shield,
   },
   {
     id: 'general',
-    code: '1.5',
+    code: '1.6',
     label: 'General',
     description: 'Comandos varios sin categoría específica',
     Icon: Layers,
@@ -126,6 +134,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
     const counts: Record<BotCommandCategory, number> = {
       perfil: 0,
       bot: 0,
+      descargas: 0,
       utilidades: 0,
       moderacion: 0,
       general: 0,
@@ -147,8 +156,13 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
       if (searchQuery.trim()) {
         return items.length > 0;
       }
-      // In "all" view, always show Perfil & Bot + any theme that already has commands
-      return theme.id === 'perfil' || theme.id === 'bot' || items.length > 0;
+      // In "all" view, always show Perfil, Bot & Descargas + any theme that already has commands
+      return (
+        theme.id === 'perfil' ||
+        theme.id === 'bot' ||
+        theme.id === 'descargas' ||
+        items.length > 0
+      );
     });
   }, [filtered, selectedTheme, searchQuery]);
 
