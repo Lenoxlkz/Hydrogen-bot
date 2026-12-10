@@ -1,18 +1,21 @@
+import { randomBytes } from 'node:crypto';
 import * as Baileys from '@whiskeysockets/baileys';
-import type { WASocket } from '@whiskeysockets/baileys';
+import type { WASocket, AuthenticationState } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import { sqliteStore, BotCommandRecord, BotLogRecord } from './db.js';
 import { useSQLiteAuthState } from './sqliteAuthState.js';
 
 // Safe ESM/CJS interop for @whiskeysockets/baileys 6.7.x
+const baileysNS: any =
+  (Baileys as any).makeWASocket ? Baileys : (Baileys as any).default || Baileys;
+
 const makeWASocket: (config: any) => WASocket =
-  (Baileys as any).makeWASocket ||
-  (Baileys as any).default?.makeWASocket ||
+  baileysNS.makeWASocket ||
   (typeof (Baileys as any).default === 'function' ? (Baileys as any).default : null);
 
 const DisconnectReason: Record<string, number> =
-  (Baileys as any).DisconnectReason || (Baileys as any).default?.DisconnectReason || {
+  baileysNS.DisconnectReason || {
     loggedOut: 401,
     restartRequired: 515,
     connectionClosed: 428,
@@ -20,12 +23,19 @@ const DisconnectReason: Record<string, number> =
     timedOut: 408,
   };
 
-const Browsers = (Baileys as any).Browsers || (Baileys as any).default?.Browsers || {
+const Browsers = baileysNS.Browsers || {
   ubuntu: (name: string) => ['Ubuntu', name, '22.04.4'],
 };
 
+const fetchLatestWaWebVersion: (opts?: any) => Promise<{ version: [number, number, number]; isLatest: boolean }> =
+  baileysNS.fetchLatestWaWebVersion;
 const fetchLatestBaileysVersion: () => Promise<{ version: [number, number, number]; isLatest: boolean }> =
-  (Baileys as any).fetchLatestBaileysVersion || (Baileys as any).default?.fetchLatestBaileysVersion;
+  baileysNS.fetchLatestBaileysVersion;
+const bytesToCrockford: (buf: Buffer) => string = baileysNS.bytesToCrockford;
+const derivePairingCodeKey: (pairingCode: string, salt: Buffer) => Promise<Buffer> = baileysNS.derivePairingCodeKey;
+const aesEncryptCTR: (plaintext: Buffer, key: Buffer, iv: Buffer) => Buffer = baileysNS.aesEncryptCTR;
+const jidEncode: (user: string, server: string) => string = baileysNS.jidEncode;
+const S_WHATSAPP_NET: string = baileysNS.S_WHATSAPP_NET || 's.whatsapp.net';
 
 export type BotConnectionStatus =
   | 'disconnected'
@@ -322,9 +332,12 @@ class BotManager {
 
     let waVersion: [number, number, number] | undefined;
     try {
-      if (fetchLatestBaileysVersion) {
+      const versionFetcher = fetchLatestWaWebVersion
+        ? () => fetchLatestWaWebVersion({})
+        : fetchLatestBaileysVersion;
+      if (versionFetcher) {
         const latest = await Promise.race([
-          fetchLatestBaileysVersion(),
+          versionFetcher(),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
         ]);
         if (latest?.version) {
@@ -407,6 +420,96 @@ class BotManager {
         }
       };
 
+      const requestVerifiedPairingCode = async (
+        socket: WASocket,
+        authState: AuthenticationState,
+        persistCreds: () => Promise<void>,
+        digits: string
+      ): Promise<string> => {
+        if (
+          !bytesToCrockford ||
+          !derivePairingCodeKey ||
+          !aesEncryptCTR ||
+          !jidEncode ||
+          typeof socket.query !== 'function'
+        ) {
+          return socket.requestPairingCode(digits);
+        }
+
+        const code = bytesToCrockford(randomBytes(5));
+        authState.creds.pairingCode = code;
+        authState.creds.me = {
+          id: jidEncode(digits, 's.whatsapp.net'),
+          name: '~',
+        };
+        await persistCreds();
+
+        const salt = randomBytes(32);
+        const randomIv = randomBytes(16);
+        const key = await derivePairingCodeKey(code, salt);
+        const ciphered = aesEncryptCTR(
+          Buffer.from(authState.creds.pairingEphemeralKeyPair.public),
+          key,
+          randomIv
+        );
+        const wrappedPublic = Buffer.concat([salt, randomIv, ciphered]);
+
+        // Send companion_hello with canonical companion_platform_id ('1' = Chrome)
+        // and await WhatsApp server's <iq type="result"> confirmation instead of blind sendNode
+        const resultNode = await socket.query({
+          tag: 'iq',
+          attrs: {
+            to: S_WHATSAPP_NET,
+            type: 'set',
+            id: socket.generateMessageTag(),
+            xmlns: 'md',
+          },
+          content: [
+            {
+              tag: 'link_code_companion_reg',
+              attrs: {
+                jid: authState.creds.me.id,
+                stage: 'companion_hello',
+                should_show_push_notification: 'true',
+              },
+              content: [
+                {
+                  tag: 'link_code_pairing_wrapped_companion_ephemeral_pub',
+                  attrs: {},
+                  content: wrappedPublic,
+                },
+                {
+                  tag: 'companion_server_auth_key_pub',
+                  attrs: {},
+                  content: authState.creds.noiseKey.public,
+                },
+                {
+                  tag: 'companion_platform_id',
+                  attrs: {},
+                  content: '1',
+                },
+                {
+                  tag: 'companion_platform_display',
+                  attrs: {},
+                  content: 'Chrome (Ubuntu)',
+                },
+                {
+                  tag: 'link_code_pairing_nonce',
+                  attrs: {},
+                  content: '0',
+                },
+              ],
+            },
+          ],
+        });
+
+        if (resultNode?.attrs?.type === 'error') {
+          throw new Error('WhatsApp rechazó la solicitud de vinculación para este número.');
+        }
+
+        return code;
+      };
+
       const attemptRequestPairingCode = async () => {
         if (!options.pairingPhone || pairingAttempted || state.creds.registered) return;
         pairingAttempted = true;
@@ -416,10 +519,10 @@ class BotManager {
         }
 
         try {
-          this.statusMessage = 'Solicitando código de 8 dígitos a WhatsApp...';
+          this.statusMessage = 'Registrando código de 8 dígitos en servidores de WhatsApp...';
           this.emitStatus();
 
-          const rawCode = await sock.requestPairingCode(options.pairingPhone);
+          const rawCode = await requestVerifiedPairingCode(sock, state, saveCreds, options.pairingPhone);
           const clean = String(rawCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
           const formattedCode = clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
 
@@ -427,14 +530,14 @@ class BotManager {
           this.status = 'waiting_pairing';
           this.expiresAt = Date.now() + 180_000;
           this.lastError = null;
-          this.statusMessage = 'Introduce el código en WhatsApp → Dispositivos vinculados.';
+          this.statusMessage = 'Código confirmado por WhatsApp. Introdúcelo en tu teléfono → Dispositivos vinculados.';
           this.emitStatus();
 
           sqliteStore.addLog({
             level: 'info',
             source: 'system',
             sender: this.phoneNumber,
-            summary: 'Pairing Code de 8 caracteres generado correctamente. Esperando confirmación.',
+            summary: 'Pairing Code confirmado por WhatsApp. Esperando confirmación en el teléfono.',
           });
 
           // Auto-expire waiting state after 180s if not paired
@@ -459,7 +562,10 @@ class BotManager {
 
           finishPairingResolve();
         } catch (err: any) {
-          const msg = err?.message || 'WhatsApp rechazó la solicitud de Pairing Code.';
+          const rawMsg = err?.message || 'WhatsApp rechazó la solicitud de Pairing Code.';
+          const msg = rawMsg.includes('Timed Out')
+            ? 'WhatsApp no respondió a tiempo o limitó temporalmente las solicitudes para este número/IP. Espera unos minutos e inténtalo de nuevo.'
+            : rawMsg;
           this.status = 'error';
           this.lastError = msg;
           this.statusMessage = msg;

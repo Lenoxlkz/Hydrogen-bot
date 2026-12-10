@@ -83,8 +83,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const caddySnippet = `tu-subdominio.trycloudflare.com {\n  reverse_proxy 127.0.0.1:3000 {\n    flush_interval -1\n  }\n}`;
-  const runSnippet = `git clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install\nnpm run build\nnpm start`;
+  const caddySnippet = `:8080 {\n  reverse_proxy 127.0.0.1:3000 {\n    flush_interval -1\n  }\n}`;
+  const runSnippet = `git clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install\nnpm run build\nnpm run start:android`;
 
   const diag = botStatus?.diagnostics;
   const runtime = botStatus?.runtime;
@@ -312,13 +312,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
 
         <p className="text-xs text-slate-300 leading-relaxed">
-          Al clonar este repositorio desde GitHub en tu entorno servidor Android, la carpeta <code className="font-mono text-[#dceaff]">data/</code> está excluida en <code className="font-mono text-[#dceaff]">.gitignore</code> para mantener privadas las credenciales Signal y tu historial SQLite.
+          En Node 18 ejecuta <code className="font-mono text-[#2ee6a8]">npm run build</code> y luego <code className="font-mono text-[#2ee6a8]">npm run start:android</code> para servir el frontend compilado en el puerto 3000. Apunta tu túnel de Cloudflare o ngrok directamente a <code className="font-mono text-[#dceaff]">http://127.0.0.1:3000</code> (los subdominios <code className="font-mono text-slate-400">*.trycloudflare.com</code> se generan al iniciar el túnel y dejan de existir al cerrarlo).
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-2xl bg-slate-950/85 border border-slate-800 p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">1. Clonar e iniciar en Node 18</span>
+              <span className="font-semibold text-white">1. Compilar e iniciar en Node 18</span>
               <button
                 type="button"
                 onClick={() => copySnippet('run', runSnippet)}
@@ -335,7 +335,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
           <div className="rounded-2xl bg-slate-950/85 border border-slate-800 p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">2. Proxy inverso Caddy (SSE + HTTPS)</span>
+              <span className="font-semibold text-white">2. Proxy Caddy local (SSE sin buffer)</span>
               <button
                 type="button"
                 onClick={() => copySnippet('caddy', caddySnippet)}
